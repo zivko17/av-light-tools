@@ -1,83 +1,35 @@
-//! The boxes `x` (cleanup) and `m` (display mode) open over the System tab, and `i`'s
-//! reports box frame. Every change they lead to goes through a [`Confirm`] whose focus
-//! starts on Cancel. (The audio services live in the Audio tab: `a` goes there.)
+//! The box `x` (cleanup) opens over the System tab, and `i`'s reports box frame. The
+//! cleanup goes through a [`Confirm`] whose focus starts on Cancel. (The audio services
+//! live in the Audio tab and the display mode in the Video tab: `a` and `m` go there.)
 
 use std::time::Instant;
 
-use avlt_core::sys::display::{pick_mode, refresh_rates, resolutions};
-use avlt_core::sys::format::{Level, freed_text};
-use avlt_core::sys::model::{CleanStatus, Display, DisplayMode};
+use avlt_core::sys::format::freed_text;
+use avlt_core::sys::model::CleanStatus;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Margin, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Cell, Clear, Paragraph, Row, Table};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 
-use super::{SysAction, SystemScreen, WHEEL_ROWS, notice};
+use super::{SysAction, SystemScreen, WHEEL_ROWS};
 use crate::jobs::Status;
 use crate::tui::app::Cx;
-use crate::tui::feeds::Feeds;
-use crate::tui::screens::{b, dim_line, s, slot_line};
-use crate::tui::theme::{AMBER, BLUE, CYAN, DIM, FAINT, FG, GREEN, RAISED, RED, SEL};
-use crate::tui::widgets::{Confirm, ListState};
+use crate::tui::screens::{b, dim_line, s};
+use crate::tui::theme::{AMBER, BLUE, CYAN, DIM, FAINT, FG, GREEN, RAISED, RED};
+use crate::tui::widgets::Confirm;
 
 /// The box open over the System tab.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Overlay {
     Reports,
     Cleanup,
-    Mode(ModeStep),
-}
-
-/// Where the display-mode choice stands (the `sys monitors-arrange` steps).
-#[derive(Debug, Clone, PartialEq)]
-pub enum ModeStep {
-    Display,
-    Resolution(Display),
-    Rate(Display, (u32, u32)),
-}
-
-/// `3840×2160 @ 60 Hz`.
-pub fn mode_text(m: DisplayMode) -> String {
-    format!("{}×{} @ {} Hz", m.width, m.height, m.refresh_hz)
-}
-
-/// `Display 1 · DELL U2723QE`.
-fn display_label(d: &Display) -> String {
-    format!("Display {} · {}", d.index, d.name)
-}
-
-/// The rows of the current mode step, as text.
-fn mode_items(step: &ModeStep, feeds: &Feeds) -> Vec<String> {
-    match step {
-        ModeStep::Display => feeds
-            .displays
-            .ready()
-            .map(|list| {
-                list.iter()
-                    .map(|d| {
-                        let cur = d.current.map_or_else(|| "—".to_string(), mode_text);
-                        let primary = if d.primary { "  primary" } else { "" };
-                        format!("{:<3}{:<24}{cur}{primary}", d.index, d.name)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default(),
-        ModeStep::Resolution(d) => resolutions(&d.modes)
-            .iter()
-            .map(|(w, h)| format!("{w}×{h}"))
-            .collect(),
-        ModeStep::Rate(d, (w, h)) => refresh_rates(&d.modes, *w, *h)
-            .iter()
-            .map(|r| format!("{r} Hz"))
-            .collect(),
-    }
 }
 
 impl SystemScreen {
     /// A key while an overlay is open (no dialog over it).
-    pub(super) fn overlay_key(&mut self, key: KeyEvent, feeds: &Feeds, cx: &mut Cx) {
+    pub(super) fn overlay_key(&mut self, key: KeyEvent, cx: &mut Cx) {
         let Some(overlay) = self.overlay.clone() else {
             return;
         };
@@ -92,7 +44,6 @@ impl SystemScreen {
                 KeyCode::Enter => self.ask_cleanup(),
                 _ => {}
             },
-            Overlay::Mode(step) => self.mode_key(key, step, feeds, cx),
         }
     }
 
@@ -120,103 +71,12 @@ impl SystemScreen {
         ));
     }
 
-    /// The display-mode steps: display, resolution, refresh rate, then the dialog.
-    fn mode_key(&mut self, key: KeyEvent, step: ModeStep, feeds: &Feeds, cx: &mut Cx) {
-        let len = mode_items(&step, feeds).len();
-        let sel = self.overlay_list.selected();
-        match (key.code, step) {
-            (KeyCode::Esc, ModeStep::Display) => self.overlay = None,
-            (KeyCode::Esc, ModeStep::Resolution(d)) => {
-                let list = feeds.displays.ready().map(Vec::as_slice).unwrap_or(&[]);
-                let at = list.iter().position(|x| x.device_name == d.device_name);
-                self.set_step(ModeStep::Display, at);
-            }
-            (KeyCode::Esc, ModeStep::Rate(d, res)) => {
-                let at = resolutions(&d.modes).iter().position(|&r| r == res);
-                self.set_step(ModeStep::Resolution(d), at);
-            }
-            (KeyCode::Enter, ModeStep::Display) => {
-                let list = feeds.displays.ready().map(Vec::as_slice).unwrap_or(&[]);
-                let Some(d) = sel.and_then(|i| list.get(i)) else {
-                    return;
-                };
-                if d.modes.is_empty() {
-                    cx.notice = Some(notice(
-                        format!("{} reports no modes", display_label(d)),
-                        Some(Level::Warn),
-                    ));
-                    return;
-                }
-                let current = d.current.map(|m| (m.width, m.height));
-                let at = resolutions(&d.modes)
-                    .iter()
-                    .position(|&r| Some(r) == current);
-                self.set_step(ModeStep::Resolution(d.clone()), at);
-            }
-            (KeyCode::Enter, ModeStep::Resolution(d)) => {
-                let res = resolutions(&d.modes);
-                let Some(&(w, h)) = sel.and_then(|i| res.get(i)) else {
-                    return;
-                };
-                let current = d
-                    .current
-                    .filter(|m| (m.width, m.height) == (w, h))
-                    .map(|m| m.refresh_hz);
-                let at = refresh_rates(&d.modes, w, h)
-                    .iter()
-                    .position(|&r| Some(r) == current);
-                self.set_step(ModeStep::Rate(d, (w, h)), at);
-            }
-            (KeyCode::Enter, ModeStep::Rate(d, (w, h))) => {
-                let rates = refresh_rates(&d.modes, w, h);
-                let Some(&hz) = sel.and_then(|i| rates.get(i)) else {
-                    return;
-                };
-                match pick_mode(&d.modes, w, h, Some(hz)) {
-                    Ok(mode) => self.ask_mode(&d, mode),
-                    Err(e) => cx.notice = Some(notice(e.to_string(), Some(Level::Bad))),
-                }
-            }
-            (code, _) => move_list(&mut self.overlay_list, code, len),
-        }
-    }
-
-    /// Moves to `step` with row `at` (else the first) selected.
-    fn set_step(&mut self, step: ModeStep, at: Option<usize>) {
-        self.overlay = Some(Overlay::Mode(step));
-        self.overlay_list = ListState::default();
-        self.overlay_list.select(Some(at.unwrap_or(0)));
-    }
-
-    fn ask_mode(&mut self, d: &Display, mode: DisplayMode) {
-        let from = d.current.map_or_else(|| "—".to_string(), mode_text);
-        self.confirm = Some(Confirm::new(
-            "Change display mode?",
-            vec![
-                Line::styled(display_label(d), Style::new().fg(FG)),
-                Line::from(vec![s(from, DIM), s(" → ", DIM), b(mode_text(mode), FG)]),
-                Line::styled(
-                    "The driver checks the mode first; a mode it",
-                    Style::new().fg(DIM),
-                ),
-                Line::styled("rejects changes nothing.", Style::new().fg(DIM)),
-            ],
-            "Apply",
-            SysAction::SetMode {
-                device_name: d.device_name.clone(),
-                label: display_label(d),
-                mode,
-            },
-        ));
-    }
-
-    /// A click on an overlay row selects it; the wheel moves the selection. In the
-    /// reports box the report shown starts at its top.
+    /// A click on a report selects it; the wheel moves the selection. The report shown
+    /// starts at its top. (The cleanup box has no list.)
     pub(super) fn overlay_mouse(&mut self, m: MouseEvent) {
         let list = match self.overlay {
             Some(Overlay::Reports) => &mut self.reports.list,
-            Some(_) => &mut self.overlay_list,
-            None => return,
+            Some(Overlay::Cleanup) | None => return,
         };
         let len = self.overlay_len;
         let before = list.selected();
@@ -234,15 +94,13 @@ impl SystemScreen {
             MouseEventKind::ScrollUp => list.move_by(-WHEEL_ROWS, len),
             _ => return,
         }
-        let moved = clicked || list.selected() != before;
-        match self.overlay {
-            Some(Overlay::Reports) if moved => self.reports.scroll = 0,
-            _ => {}
+        if clicked || list.selected() != before {
+            self.reports.scroll = 0;
         }
     }
 
     /// Draws the open overlay over `area` (the tab's body).
-    pub(super) fn render_overlay(&mut self, f: &mut Frame, area: Rect, feeds: &Feeds) {
+    pub(super) fn render_overlay(&mut self, f: &mut Frame, area: Rect) {
         let Some(overlay) = self.overlay.clone() else {
             return;
         };
@@ -254,7 +112,6 @@ impl SystemScreen {
                 40,
             ),
             Overlay::Cleanup => ("CLEANUP", "⏎ clean up · Esc close", 72, 20),
-            Overlay::Mode(_) => ("DISPLAY MODE", "↑↓ move · ⏎ next · Esc back", 72, 16),
         };
         let inner = overlay_box(f, area, title, hint, w, h);
         self.overlay_body = Rect::default();
@@ -266,7 +123,6 @@ impl SystemScreen {
                 self.overlay_len = len;
             }
             Overlay::Cleanup => self.render_cleanup(f, inner),
-            Overlay::Mode(step) => self.render_mode(f, inner, &step, feeds),
         }
     }
 
@@ -347,74 +203,18 @@ impl SystemScreen {
         }
         f.render_widget(Paragraph::new(lines), inner);
     }
-
-    fn render_mode(&mut self, f: &mut Frame, inner: Rect, step: &ModeStep, feeds: &Feeds) {
-        let heading = match step {
-            ModeStep::Display => {
-                if let Some(line) = slot_line(&feeds.displays) {
-                    return f.render_widget(Paragraph::new(line), inner);
-                }
-                "Display".to_string()
-            }
-            ModeStep::Resolution(d) => format!("Resolution · {}", display_label(d)),
-            ModeStep::Rate(d, (w, h)) => format!("Refresh rate · {w}×{h} · {}", display_label(d)),
-        };
-        let [head, list] =
-            ratatui::layout::Layout::vertical([Constraint::Length(2), Constraint::Fill(1)])
-                .areas(inner);
-        f.render_widget(Paragraph::new(Line::from(s(heading, DIM))), head);
-        let items = mode_items(step, feeds);
-        if items.is_empty() {
-            return f.render_widget(Paragraph::new(dim_line("No displays")), list);
-        }
-        let len = items.len();
-        let rows: Vec<Row> = items
-            .into_iter()
-            .map(|t| Row::new(vec![Cell::from(s(t, FG))]))
-            .collect();
-        self.render_list(f, list, rows, &[Constraint::Fill(1)], len);
-    }
-
-    /// A selectable list in an overlay; records where its rows went, for clicks.
-    fn render_list(
-        &mut self,
-        f: &mut Frame,
-        area: Rect,
-        rows: Vec<Row<'static>>,
-        widths: &[Constraint],
-        len: usize,
-    ) {
-        self.overlay_list.clamp(len);
-        self.overlay_list.scroll_into_view(usize::from(area.height));
-        self.overlay_body = area;
-        self.overlay_len = len;
-        let mut ts = self.overlay_list.table_state();
-        f.render_stateful_widget(
-            Table::new(rows, widths.to_vec())
-                .row_highlight_style(Style::new().bg(SEL))
-                .highlight_symbol(Span::styled("▌", Style::new().fg(CYAN))),
-            area,
-            &mut ts,
-        );
-    }
-}
-
-/// `↑↓`, Page Up/Down, Home/End in an overlay list.
-fn move_list(list: &mut ListState, code: KeyCode, len: usize) {
-    match code {
-        KeyCode::Up => list.select_prev(len),
-        KeyCode::Down => list.select_next(len),
-        KeyCode::PageUp => list.select_page(len, 5, false),
-        KeyCode::PageDown => list.select_page(len, 5, true),
-        KeyCode::Home => list.select_home(len),
-        KeyCode::End => list.select_end(len),
-        _ => {}
-    }
 }
 
 /// Clears and frames a `w`×`h` box (smaller when `area` is) centered in `area`; returns
 /// its inside.
-fn overlay_box(f: &mut Frame, area: Rect, title: &str, hint: &str, w: u16, h: u16) -> Rect {
+pub(crate) fn overlay_box(
+    f: &mut Frame,
+    area: Rect,
+    title: &str,
+    hint: &str,
+    w: u16,
+    h: u16,
+) -> Rect {
     let area = area.centered(
         Constraint::Length(w.min(area.width.saturating_sub(2))),
         Constraint::Length(h.min(area.height.saturating_sub(2))),

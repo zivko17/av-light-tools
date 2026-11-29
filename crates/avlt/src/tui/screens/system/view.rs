@@ -119,7 +119,7 @@ impl SystemScreen {
         render_memory(f, mem, feeds, &self.extras, tall);
         render_disks(f, disk, &self.extras);
         self.render_table(f, right, feeds, &visible);
-        self.render_overlay(f, area, feeds);
+        self.render_overlay(f, area);
         if let Some(dialog) = &mut self.confirm {
             dialog.render(f, area);
         }

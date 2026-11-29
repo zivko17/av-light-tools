@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use avlt_core::edid::check::check;
 use avlt_core::net::model::{Adapter, AdapterKind, Ipv4Cidr, ScanHost, SpeedSample};
 use avlt_core::sys::model::{
-    AudioDevice, AudioFlow, AudioFormat, AudioReport, CpuInfo, Display, DisplayMode, GpuInfo,
-    OsInfo, ProcessInfo, RamInfo, ServiceStatus, SystemInfo, Telemetry, TopSample, UsbDevice,
-    Volume,
+    AudioDevice, AudioFlow, AudioFormat, AudioReport, Connector, CpuInfo, Display, DisplayMode,
+    GpuInfo, OsInfo, ProcessInfo, RamInfo, ServiceStatus, SystemInfo, Telemetry, TopSample,
+    UsbDevice, Volume,
 };
 use avlt_core::sys::process::is_protected_process;
 use avlt_platform::edid_source::ResolvedEdid;
@@ -304,19 +304,31 @@ pub fn feeds() -> Feeds {
         height: h,
         refresh_hz: hz,
     };
-    let display = |index, name: &str, primary, m| Display {
+    let display = |index, name: &str, primary, m, connector| Display {
         index,
         device_name: format!(r"\\.\DISPLAY{index}"),
         name: name.into(),
         primary,
         current: Some(m),
         modes: modes(),
-        connector: None,
+        connector,
     };
     f.displays = Slot::Ready(vec![
-        display(1, "DELL U2723QE", true, mode(3840, 2160, 60)),
-        display(2, "Barco E2 Input", false, mode(1920, 1080, 50)),
-        display(3, "NovaStar MCTRL4K", false, mode(3840, 2160, 50)),
+        display(
+            1,
+            "DELL U2723QE",
+            true,
+            mode(3840, 2160, 60),
+            Some(Connector::DisplayPort),
+        ),
+        display(
+            2,
+            "Barco E2 Input",
+            false,
+            mode(1920, 1080, 50),
+            Some(Connector::Hdmi),
+        ),
+        display(3, "NovaStar MCTRL4K", false, mode(3840, 2160, 50), None),
     ]);
     f.ndi = Slot::Ready(NdiServices {
         services: vec![NdiService {
@@ -658,4 +670,73 @@ pub fn connections() -> Vec<avlt_core::net::model::Connection> {
         c("Teams", 8820, 50110, [52, 113, 194, 132], 443),
         c("NDI Studio Monitor", 4242, 5961, [192, 168, 1, 80], 5960),
     ]
+}
+
+/// Where Windows puts the sample's screens: DISPLAY1 at the origin, DISPLAY2 to its right
+/// (DISPLAY3 is not listed: its position shows as `—`).
+pub fn monitors() -> avlt_core::sys::model::MonitorsReport {
+    use avlt_core::sys::model::{MonitorsReport, Screen};
+    let screen = |index: u32, primary, (width, height), (x, y), work_height| Screen {
+        index,
+        device_name: format!(r"\\.\DISPLAY{index}"),
+        primary,
+        width,
+        height,
+        x,
+        y,
+        work_width: width,
+        work_height,
+        refresh_hz: Some(60),
+    };
+    MonitorsReport {
+        screens: vec![
+            screen(1, true, (3840, 2160), (0, 0), 2112),
+            screen(2, false, (1920, 1080), (3840, 0), 1080),
+        ],
+        physical: Vec::new(),
+    }
+}
+
+/// An NDI check with a good wired link, a marginal Wi-Fi one and a note.
+pub fn ndi_check() -> avlt_platform::ndi::NdiCheck {
+    use avlt_platform::ndi::{LinkGrade, NdiAdapter, NdiCheck, NdiFirewall, NdiInstall, NdiPort};
+    let adapter = |name: &str, mbps, grade| NdiAdapter {
+        name: name.into(),
+        link_mbps: Some(mbps),
+        mac: Some("00-1D-C1-0A-22-7F".into()),
+        grade,
+    };
+    NdiCheck {
+        install: NdiInstall {
+            base: r"C:\Program Files\NDI\NDI 6 Tools".into(),
+            installed: true,
+            version: Some(6),
+        },
+        adapters: vec![
+            adapter("Ethernet", 1000, LinkGrade::Good),
+            adapter("Wi-Fi", 300, LinkGrade::Marginal),
+        ],
+        dns_client: Some("Running".into()),
+        mdns_listening: Some(true),
+        firewall: Some(NdiFirewall { allow: 4, block: 0 }),
+        ports: Some(vec![NdiPort {
+            port: 5961,
+            process: "Application.Network.StudioMonitor.x64".into(),
+        }]),
+        multicast_routes: Some(2),
+        notes: vec!["firewall query was slow".into()],
+    }
+}
+
+/// An Access Manager config with groups and a manual source.
+pub fn ndi_config() -> avlt_platform::ndi::NdiConfig {
+    avlt_platform::ndi::NdiConfig {
+        path: r"C:\Users\foh\AppData\Roaming\NDI\ndi-config.v1.json".into(),
+        found: true,
+        groups_send: vec!["Stage".into()],
+        groups_recv: Vec::new(),
+        discovery: Vec::new(),
+        ips: vec!["192.168.1.20".into()],
+        raw: None,
+    }
 }

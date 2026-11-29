@@ -582,56 +582,6 @@ fn k_then_y_before_a_frame_does_not_close() {
 }
 
 #[test]
-fn display_mode_steps() {
-    let r = runner();
-    let (mut scr, feeds) = sample_screen();
-    press(&mut scr, &feeds, &r, &[ch('m')]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(
-        s.contains("DISPLAY MODE") && s.contains("Barco E2 Input"),
-        "{s}"
-    );
-    // Display 1, then 2560×1440, then its only rate.
-    press(&mut scr, &feeds, &r, &[key(KeyCode::Enter)]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(s.contains("1920×1080"), "{s}");
-    press(
-        &mut scr,
-        &feeds,
-        &r,
-        &[key(KeyCode::Down), key(KeyCode::Enter)],
-    );
-    let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(s.contains("60 Hz"), "{s}");
-    // Esc goes back a step, Enter forward again.
-    press(
-        &mut scr,
-        &feeds,
-        &r,
-        &[key(KeyCode::Esc), key(KeyCode::Enter)],
-    );
-    press(&mut scr, &feeds, &r, &[key(KeyCode::Enter)]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(s.contains("Change display mode?"), "{s}");
-    assert!(s.contains("2560×1440 @ 60 Hz"), "{s}");
-    assert_eq!(
-        scr.confirm.as_ref().map(|c| c.action.clone()),
-        Some(SysAction::SetMode {
-            device_name: r"\\.\DISPLAY1".into(),
-            label: "Display 1 · DELL U2723QE".into(),
-            mode: avlt_core::sys::model::DisplayMode {
-                width: 2560,
-                height: 1440,
-                refresh_hz: 60,
-            },
-        })
-    );
-    press(&mut scr, &feeds, &r, &[key(KeyCode::Esc)]);
-    assert!(scr.confirm.is_none());
-    assert!(!scr.busy());
-}
-
-#[test]
 fn report_lines_of_values() {
     let extras = sample::system_extras();
     let info = serde_json::to_value(extras.info.ready().unwrap()).unwrap();
@@ -757,7 +707,7 @@ fn mouse_at(kind: MouseEventKind, (column, row): (u16, u16)) -> MouseEvent {
 }
 
 #[test]
-fn a_goes_to_audio() {
+fn a_goes_to_audio_and_m_to_video() {
     let r = runner();
     let (mut scr, feeds) = sample_screen();
     let mut cx = Cx {
@@ -771,13 +721,21 @@ fn a_goes_to_audio() {
         Some(crate::tui::app::Tab::Audio)
     );
     assert!(!scr.text_focus());
-    // In the filter field `a` is text.
+    // `m`: the display mode, in the Video tab; no box opens here.
+    assert_eq!(
+        scr.handle(ch('m'), &feeds, &mut cx),
+        Some(crate::tui::app::Tab::Video)
+    );
+    assert!(!scr.text_focus());
+    assert!(!draw(&mut scr, &feeds, 170, 48).contains("DISPLAY MODE"));
+    // In the filter field `a` and `m` are text.
     scr.handle(ch('/'), &feeds, &mut cx);
     assert_eq!(scr.handle(ch('a'), &feeds, &mut cx), None);
+    assert_eq!(scr.handle(ch('m'), &feeds, &mut cx), None);
 }
 
 #[test]
-fn mode_and_reports_clicks_stick() {
+fn reports_clicks_stick() {
     let r = runner();
     let mut cx = Cx {
         runner: &r,
@@ -786,19 +744,6 @@ fn mode_and_reports_clicks_stick() {
         notice: None,
     };
     let click = MouseEventKind::Down(MouseButton::Left);
-    // Display mode: a click on Display 2, a frame, Enter: its resolutions.
-    let (mut scr, feeds) = sample_screen();
-    press(&mut scr, &feeds, &r, &[ch('m')]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    scr.on_mouse(
-        mouse_at(click, at_text(&s, "Barco E2 Input")),
-        &feeds,
-        &mut cx,
-    );
-    draw(&mut scr, &feeds, 170, 48);
-    press(&mut scr, &feeds, &r, &[key(KeyCode::Enter)]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(s.contains("Resolution · Display 2"), "{s}");
     // Reports: a click on USB devices stays after a frame.
     let (mut scr, feeds) = sample_screen();
     press(&mut scr, &feeds, &r, &[ch('i')]);

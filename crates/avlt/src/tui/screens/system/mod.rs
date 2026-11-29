@@ -1,7 +1,8 @@
 //! Tab 4: per-core CPU, the CPU graph, memory and GPU, disks and USB, and the process
 //! table. `k` closes the selected process (never a protected one, always after a
-//! confirmation); `i` opens the reports, `x` the cleanup and `m` the display mode, each
-//! over the screen; `a` goes to the Audio tab with its services focused.
+//! confirmation); `i` opens the reports and `x` the cleanup, each over the screen; `a`
+//! goes to the Audio tab with its services focused and `m` to the Video tab with the
+//! display mode open.
 //!
 //! Safety of `k`: the dialog carries the PID that was highlighted on screen when `k` was
 //! pressed; on confirm the process must still be in the table under the same name and
@@ -17,8 +18,7 @@ use std::time::{Duration, Instant};
 
 use avlt_core::sys::format::{Level, freed_text};
 use avlt_core::sys::model::{
-    BatteryInfo, CleanupAnalysis, CleanupReport, DisplayMode, ModeChange, ProcessInfo, SystemInfo,
-    UsbDevice, Volume,
+    BatteryInfo, CleanupAnalysis, CleanupReport, ProcessInfo, SystemInfo, UsbDevice, Volume,
 };
 use avlt_core::{Error, Result};
 use avlt_platform::sys as psys;
@@ -28,6 +28,7 @@ use ratatui::style::Style;
 use ratatui::text::Line;
 
 pub use overlays::Overlay;
+pub(crate) use overlays::overlay_box;
 pub use procs::{KillRequest, ProcSort, kill_request};
 #[cfg(test)]
 use reports::{ReportLine, report_lines};
@@ -106,12 +107,6 @@ pub enum SysAction {
         name: String,
     },
     Cleanup,
-    SetMode {
-        device_name: String,
-        /// `Display 1 · DELL U2723QE`, for the result.
-        label: String,
-        mode: DisplayMode,
-    },
 }
 
 /// The Process table's state, the overlays and the jobs of the System tab.
@@ -133,9 +128,7 @@ pub struct SystemScreen {
     table_body: Rect,
     overlay: Option<Overlay>,
     confirm: Option<Confirm<SysAction>>,
-    /// The selection in the display-mode overlay.
-    overlay_list: ListState,
-    /// Where the overlay's list rows were drawn, for clicks, and how many there are.
+    /// Where the reports' list rows were drawn, for clicks, and how many there are.
     overlay_body: Rect,
     overlay_len: usize,
     kill: Task<()>,
@@ -144,8 +137,6 @@ pub struct SystemScreen {
     analysis: Task<CleanupAnalysis>,
     cleanup: Task<CleanupReport>,
     cleanup_started: Option<Instant>,
-    mode_change: Task<ModeChange>,
-    mode_label: String,
     reports: reports::Reports,
 }
 
@@ -196,7 +187,7 @@ impl Screen for SystemScreen {
 
     /// A change to the system is running.
     fn busy(&self) -> bool {
-        self.kill.is_running() || self.cleanup.is_running() || self.mode_change.is_running()
+        self.kill.is_running() || self.cleanup.is_running()
     }
 }
 
@@ -350,27 +341,6 @@ impl SystemScreen {
                 Err(e) => notice(format!("Cleanup failed: {e}"), Some(Level::Bad)),
             });
         }
-        if let Some(r) = finished(&mut self.mode_change) {
-            out = Some(match r {
-                Ok(c) if c.restart_required => notice(
-                    format!(
-                        "{} set on {}; Windows needs a restart to apply it",
-                        overlays::mode_text(c.mode),
-                        self.mode_label
-                    ),
-                    Some(Level::Warn),
-                ),
-                Ok(c) => notice(
-                    format!(
-                        "{} now runs at {}",
-                        self.mode_label,
-                        overlays::mode_text(c.mode)
-                    ),
-                    Some(Level::Good),
-                ),
-                Err(e) => notice(format!("Mode not changed: {e}"), Some(Level::Bad)),
-            });
-        }
         out
     }
 
@@ -423,7 +393,8 @@ impl SystemScreen {
         }
     }
 
-    /// Applies a key; returns the tab to open (`a`: Audio, with its services focused).
+    /// Applies a key; returns the tab to open (`a`: Audio, with its services focused;
+    /// `m`: Video, with the display mode open).
     pub fn handle(&mut self, key: KeyEvent, feeds: &Feeds, cx: &mut Cx) -> Option<Tab> {
         if let Some(dialog) = &mut self.confirm {
             if let Some(answer) = dialog.handle(key) {
@@ -435,7 +406,7 @@ impl SystemScreen {
             return None;
         }
         if self.overlay.is_some() {
-            self.overlay_key(key, feeds, cx);
+            self.overlay_key(key, cx);
             return None;
         }
         let visible = self.sync(feeds);
@@ -478,7 +449,7 @@ impl SystemScreen {
             KeyCode::Char('i') => self.overlay = Some(Overlay::Reports),
             KeyCode::Char('x') => self.open_cleanup(cx.runner),
             KeyCode::Char('a') => return Some(Tab::Audio),
-            KeyCode::Char('m') => self.open_overlay(Overlay::Mode(overlays::ModeStep::Display)),
+            KeyCode::Char('m') => return Some(Tab::Video),
             _ => {}
         }
         // A move picks the row's process; any other key keeps the PID.
@@ -542,13 +513,6 @@ impl SystemScreen {
         }
     }
 
-    /// Opens `overlay` with its list at the top.
-    fn open_overlay(&mut self, overlay: Overlay) {
-        self.overlay = Some(overlay);
-        self.overlay_list = ListState::default();
-        self.overlay_list.select(Some(0));
-    }
-
     /// `x`: the cleanup overlay, analyzing what would be freed (unless a cleanup runs).
     pub fn open_cleanup(&mut self, runner: &Runner) {
         self.overlay = Some(Overlay::Cleanup);
@@ -577,22 +541,6 @@ impl SystemScreen {
                 self.cleanup_started = Some(Instant::now());
                 self.cleanup.start(run(cx.runner, |tx| {
                     psys::cleanup_cancellable(tx.cancel_flag())
-                }));
-            }
-            SysAction::SetMode {
-                device_name,
-                label,
-                mode,
-            } => {
-                if self.mode_change.is_running() {
-                    return;
-                }
-                self.overlay = None;
-                self.mode_label = label;
-                // `set_mode` asks the driver first (CDS_TEST) and changes nothing if it
-                // refuses.
-                self.mode_change.start(run(cx.runner, move |_| {
-                    psys::set_mode(&device_name, mode, false)
                 }));
             }
         }

@@ -1,12 +1,14 @@
 //! The screens of the tabs that are built, and the drawing helpers they share.
 
 pub mod audio;
+pub mod display_mode;
 pub mod edid;
 pub mod home;
 pub mod network;
 pub mod scan;
 pub mod services;
 pub mod system;
+pub mod video;
 
 #[cfg(test)]
 pub(crate) mod sample;

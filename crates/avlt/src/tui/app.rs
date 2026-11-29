@@ -29,6 +29,7 @@ use super::screens::home::{HomePanel, HomeScreen};
 use super::screens::network::{NetPane, NetworkScreen};
 use super::screens::scan::{ScanScreen, ScanState, start_scan};
 use super::screens::system::SystemScreen;
+use super::screens::video::{VideoPane, VideoScreen};
 use super::theme::{AMBER, BG, BLUE, CYAN, DIM, FG, GREEN, MAGENTA, MIN_SIZE, graph_marker};
 use super::widgets::Confirm;
 use crate::jobs::Runner;
@@ -158,6 +159,7 @@ pub struct App {
     scan: ScanScreen,
     system: SystemScreen,
     audio: AudioScreen,
+    video: VideoScreen,
     edid: EdidScreen,
     /// The last draw was below [`MIN_SIZE`]: only the size warning is visible.
     too_small: bool,
@@ -199,6 +201,7 @@ impl App {
             scan: ScanScreen::default(),
             system: SystemScreen::default(),
             audio: AudioScreen::default(),
+            video: VideoScreen::default(),
             edid: EdidScreen::default(),
             too_small: false,
             notice: None,
@@ -227,6 +230,9 @@ impl App {
         if self.tab == Tab::Audio && tab != Tab::Audio {
             self.audio.leave();
         }
+        if self.tab == Tab::Video && tab != Tab::Video {
+            self.video.leave();
+        }
         if self.tab == Tab::Edid && tab != Tab::Edid {
             self.edid.leave();
         }
@@ -242,8 +248,9 @@ impl App {
             Tab::Scan => &self.scan,
             Tab::System => &self.system,
             Tab::Audio => &self.audio,
+            Tab::Video => &self.video,
             Tab::Edid => &self.edid,
-            Tab::Video | Tab::Tools => &Placeholder,
+            Tab::Tools => &Placeholder,
         }
     }
 
@@ -285,6 +292,17 @@ impl App {
     #[cfg(test)]
     pub(crate) fn audio(&self) -> &AudioScreen {
         &self.audio
+    }
+
+    /// The Video screen.
+    #[cfg(test)]
+    pub(crate) fn video(&self) -> &VideoScreen {
+        &self.video
+    }
+
+    #[cfg(test)]
+    pub(crate) fn video_mut(&mut self) -> &mut VideoScreen {
+        &mut self.video
     }
 
     /// The Scan screen.
@@ -361,6 +379,9 @@ impl App {
         if let Some(n) = self.audio.poll() {
             self.notice = Some((n, Instant::now()));
         }
+        if let Some(n) = self.video.poll() {
+            self.notice = Some((n, Instant::now()));
+        }
         if let Some(n) = self.edid.poll() {
             self.notice = Some((n, Instant::now()));
         }
@@ -380,6 +401,9 @@ impl App {
                 }
                 if self.tab == Tab::System {
                     self.system.on_tick(Instant::now(), &self.runner);
+                }
+                if self.tab == Tab::Video {
+                    self.video.on_tick(&self.runner);
                 }
                 if self.tab == Tab::Edid {
                     self.edid.on_tick(&self.runner);
@@ -446,6 +470,7 @@ impl App {
                 self.feeds.refresh_all(&self.runner);
                 self.network.refresh();
                 self.system.refresh();
+                self.video.refresh();
                 self.edid.refresh();
             }
             _ => self.screen_key(k, fx),
@@ -467,8 +492,9 @@ impl App {
             Tab::Scan => self.scan.handle(k, &mut self.scan_state, &mut cx),
             Tab::System => goto = self.system.handle(k, &self.feeds, &mut cx),
             Tab::Audio => self.audio.handle(k, &self.feeds, &mut cx),
+            Tab::Video => self.video.handle(k, &self.feeds, &mut cx),
             Tab::Edid => self.edid.handle(k, &self.feeds, &mut cx),
-            _ => {}
+            Tab::Tools => {}
         }
         let Cx {
             effects, notice, ..
@@ -480,6 +506,13 @@ impl App {
             self.set_tab(tab);
             if tab == Tab::Audio {
                 self.audio.open(from == Tab::System);
+            }
+            // System's `m` opens the display mode; Home's Video panel the displays.
+            if tab == Tab::Video {
+                self.video.open(VideoPane::Displays);
+                if from == Tab::System {
+                    self.video.open_mode();
+                }
             }
             // Home's Traffic and Latency panels open their pane.
             if tab == Tab::Network {
@@ -658,6 +691,19 @@ impl App {
                 } = cx;
                 self.finish(effects, notice, fx);
             }
+            Tab::Video => {
+                let mut cx = Cx {
+                    runner: &self.runner,
+                    admin: self.admin,
+                    effects: Vec::new(),
+                    notice: None,
+                };
+                self.video.on_mouse(m, &self.feeds, &mut cx);
+                let Cx {
+                    effects, notice, ..
+                } = cx;
+                self.finish(effects, notice, fx);
+            }
             Tab::Edid => self.edid.on_mouse(m, &self.feeds),
             _ => {}
         }
@@ -692,6 +738,7 @@ impl App {
             }
             Tab::System => self.system.render(f, body, &self.feeds, self.marker),
             Tab::Audio => self.audio.render(f, body, &self.feeds),
+            Tab::Video => self.video.render(f, body, &self.feeds),
             Tab::Edid => self.edid.render(f, body, &self.feeds),
             _ => chrome::render_placeholder(f, body, self.tab),
         }
@@ -822,10 +869,10 @@ mod tests {
     #[test]
     fn placeholder_shows_cli_hint() {
         let mut a = app();
-        a.handle(key('6'));
-        assert_eq!(a.tab(), Tab::Video);
+        a.handle(key('8'));
+        assert_eq!(a.tab(), Tab::Tools);
         let s = draw(&mut a, 170, 48);
-        assert!(s.contains("avlt ndi --help"), "{s}");
+        assert!(s.contains("avlt calc --help"), "{s}");
         assert!(s.contains("Coming soon in the terminal UI."), "{s}");
     }
 
@@ -873,11 +920,19 @@ mod tests {
         a.handle(key('k'));
         println!("{}", draw(&mut a, 170, 48));
         a.handle(code(KeyCode::Esc));
+        // Video: from System's `m` (the mode box open), then each pane wide and narrow.
         a.handle(key('m'));
         a.handle(code(KeyCode::Enter));
         println!("{}", draw(&mut a, 100, 30));
         a.handle(code(KeyCode::Esc));
         a.handle(code(KeyCode::Esc));
+        a.video_mut().fill_sample();
+        for pane in VideoPane::ALL {
+            a.video_mut().open(pane);
+            println!("{}", draw(&mut a, 170, 48));
+            println!("{}", draw(&mut a, 100, 30));
+        }
+        a.handle(key('4'));
         // Audio: from System's `a` (services focused), wide and narrow, then the dialog.
         a.handle(key('a'));
         println!("{}", draw(&mut a, 170, 48));
@@ -1550,7 +1605,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
     #[test]
     fn placeholders_have_no_keys() {
         let mut a = app();
-        a.handle(key('6'));
+        a.handle(key('8'));
         assert!(a.screen().screen_keys().is_empty());
         a.handle(key('?'));
         let s = draw(&mut a, 170, 48);
