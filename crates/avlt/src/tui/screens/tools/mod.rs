@@ -3,16 +3,21 @@
 //!
 //! A calculator is a form (left) and its result (right; below the form under
 //! [`FULL_COLS`]), recalculated on every change ([`calc`]). Media is a form, a job queue
-//! and the result ([`media`]). The NDI and Utilities tools come in the next tasks; until
-//! then they say where to go meanwhile.
+//! and the result ([`media`]). The utilities (Backup, Search, Weather, Timer) are a form
+//! and its result ([`util`]). The NDI entry leads to Video → NDI Launch, where the NDI
+//! tools live.
 //!
-//! Focus: the list, the tool's form, or (Media) its queue. `Enter` (or `→`/`Tab`) on the
-//! list edits the form, and for Media `Tab` focuses the queue; `Esc` goes back. While
-//! the form has the focus it takes every key but `Esc` (global keys type into its
-//! fields), and `PgUp`/`PgDn` still scroll the result. Only Media runs jobs.
+//! Focus: the list, the tool's form, or Media's queue / Search's results. `Enter` (or
+//! `→`) on the list edits the form; `Tab` focuses Media's queue or Search's results;
+//! `Esc` goes back. While the form has the focus it takes every key but `Esc` (global
+//! keys type into its fields), and `PgUp`/`PgDn` still scroll the result. A running
+//! timer locks its form: `Space` and `x` are the timer's, from the list too.
 
 pub mod calc;
 pub mod media;
+pub mod util;
+
+use std::time::Instant;
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
@@ -23,11 +28,12 @@ use ratatui::widgets::Paragraph;
 
 use self::calc::{CalcKind, CalcPane};
 use self::media::{MediaClick, MediaPane};
-use super::{dim_line, focused, s};
+use self::util::Utils;
+use super::{b, dim_line, focused, s};
 use crate::jobs::Runner;
-use crate::tui::app::{Cx, Effect, Notice};
+use crate::tui::app::{Cx, Effect, Notice, Tab};
 use crate::tui::screen::Screen;
-use crate::tui::theme::{CYAN, DIM, FG, FULL_COLS, MAGENTA, SEL};
+use crate::tui::theme::{AMBER, CYAN, DIM, FG, FULL_COLS, MAGENTA, SEL};
 use crate::tui::widgets::{FormOutcome, panel};
 
 /// Everything the Tools tab offers.
@@ -107,19 +113,6 @@ impl Tool {
             Tool::Backup | Tool::Search | Tool::Weather | Tool::Timer => ToolGroup::Utilities,
         }
     }
-
-    /// The CLI commands that do what a tool not built yet will do.
-    fn cli_hint(self) -> &'static str {
-        match self {
-            Tool::Calc(_) => "avlt calc --help",
-            Tool::Media => "avlt media --help",
-            Tool::Ndi => "avlt ndi --help",
-            Tool::Backup => "avlt util backup --help",
-            Tool::Search => "avlt util search --help",
-            Tool::Weather => "avlt util weather --help",
-            Tool::Timer => "avlt util timer --help",
-        }
-    }
 }
 
 /// What has the focus.
@@ -131,6 +124,18 @@ pub enum ToolsFocus {
     Form,
     /// Media's job queue.
     Queue,
+    /// Search's results.
+    Results,
+}
+
+impl Tool {
+    /// A utility (a form and its result in [`util`]).
+    pub fn is_util(self) -> bool {
+        matches!(
+            self,
+            Tool::Backup | Tool::Search | Tool::Weather | Tool::Timer
+        )
+    }
 }
 
 /// The Tools tab's state: the side list and a calculator per kind (each keeps its
@@ -141,6 +146,7 @@ pub struct ToolsScreen {
     focus: ToolsFocus,
     calcs: Vec<CalcPane>,
     media: MediaPane,
+    utils: Utils,
     /// The first line of the side list shown.
     list_offset: usize,
     /// Where the side list was drawn, and the tool of each visible row.
@@ -157,6 +163,7 @@ impl Default for ToolsScreen {
             focus: ToolsFocus::List,
             calcs: CalcKind::ALL.into_iter().map(CalcPane::new).collect(),
             media: MediaPane::default(),
+            utils: Utils::default(),
             list_offset: 0,
             list_area: Rect::default(),
             list_rows: Vec::new(),
@@ -178,7 +185,33 @@ const FORM_KEYS: &[(&str, &str)] = &[
     ("Space", "toggle"),
     ("PgUp/PgDn", "scroll"),
 ];
-const PLACEHOLDER_KEYS: &[(&str, &str)] = &[("↑↓", "tool")];
+const NDI_KEYS: &[(&str, &str)] = &[("↑↓", "tool"), ("Enter", "open Video → NDI")];
+const UTIL_LIST_KEYS: &[(&str, &str)] = &[("↑↓", "tool"), ("Enter", "edit")];
+const UTIL_FORM_KEYS: &[(&str, &str)] = &[
+    ("Enter", "run"),
+    ("Esc", "list"),
+    ("Tab ↑↓", "field"),
+    ("PgUp/PgDn", "scroll"),
+];
+const SEARCH_LIST_KEYS: &[(&str, &str)] = &[("↑↓", "tool"), ("Enter", "edit"), ("Tab", "results")];
+const SEARCH_RESULTS_KEYS: &[(&str, &str)] = &[
+    ("↑↓", "result"),
+    ("Enter", "open"),
+    ("c", "copy path"),
+    ("Tab", "form"),
+    ("Esc", "list"),
+];
+const WEATHER_FORM_KEYS: &[(&str, &str)] = &[
+    ("Enter", "fetch"),
+    ("Esc", "list"),
+    ("Tab ↑↓", "field"),
+    ("←→", "format"),
+    ("PgUp/PgDn", "scroll"),
+];
+const TIMER_FORM_KEYS: &[(&str, &str)] =
+    &[("Enter", "start"), ("Esc", "list"), ("Tab ↑↓", "field")];
+const TIMER_RUN_KEYS: &[(&str, &str)] = &[("Space", "pause"), ("x", "stop"), ("Esc", "list")];
+const TIMER_DONE_KEYS: &[(&str, &str)] = &[("Enter", "restart"), ("x", "clear"), ("Esc", "list")];
 const MEDIA_LIST_KEYS: &[(&str, &str)] = &[("↑↓", "tool"), ("Enter", "edit"), ("Tab", "queue")];
 const MEDIA_FORM_KEYS: &[(&str, &str)] = &[
     ("Enter", "run"),
@@ -204,7 +237,20 @@ impl Screen for ToolsScreen {
             (ToolsFocus::Form, Tool::Media) => MEDIA_FORM_KEYS,
             (ToolsFocus::Queue, Tool::Media) => MEDIA_QUEUE_KEYS,
             (_, Tool::Media) => MEDIA_LIST_KEYS,
-            _ => PLACEHOLDER_KEYS,
+            (_, Tool::Ndi) => NDI_KEYS,
+            (_, Tool::Timer) if !self.utils.timer.editable() => {
+                if self.utils.timer.finished() {
+                    TIMER_DONE_KEYS
+                } else {
+                    TIMER_RUN_KEYS
+                }
+            }
+            (ToolsFocus::Form, Tool::Timer) => TIMER_FORM_KEYS,
+            (ToolsFocus::Form, Tool::Weather) => WEATHER_FORM_KEYS,
+            (ToolsFocus::Results, Tool::Search) => SEARCH_RESULTS_KEYS,
+            (ToolsFocus::List, Tool::Search) => SEARCH_LIST_KEYS,
+            (ToolsFocus::Form, _) => UTIL_FORM_KEYS,
+            _ => UTIL_LIST_KEYS,
         }
     }
 
@@ -213,13 +259,14 @@ impl Screen for ToolsScreen {
         self.focus == ToolsFocus::Form
             && match self.tool() {
                 Tool::Media => self.media.form().text_focus(),
+                t if t.is_util() => self.utils.text_focus(t),
                 _ => self.calc().is_some_and(|c| c.form.text_focus()),
             }
     }
 
-    /// Media jobs wait or run.
+    /// Media jobs wait or run, a backup copies, or the timer runs (or is paused).
     fn busy(&self) -> bool {
-        self.media.busy()
+        self.media.busy() || self.utils.busy()
     }
 }
 
@@ -260,9 +307,27 @@ impl ToolsScreen {
         &mut self.media
     }
 
-    /// Brings Media's jobs in (and starts the next one); the notice of one that ended.
+    /// The utilities.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn utils(&self) -> &Utils {
+        &self.utils
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn utils_mut(&mut self) -> &mut Utils {
+        &mut self.utils
+    }
+
+    /// Brings Media's and the utilities' jobs in (and starts the next Media job); the
+    /// notice of one that ended.
     pub fn poll(&mut self, runner: &Runner) -> Option<Notice> {
-        self.media.poll(runner)
+        let media = self.media.poll(runner);
+        self.utils.poll().or(media)
+    }
+
+    /// The app's tick, whatever tab is shown: the timer counts down.
+    pub fn on_tick(&mut self, now: Instant, runner: &Runner) -> Option<Notice> {
+        self.utils.on_tick(now, runner)
     }
 
     /// The calculator of `kind` (tests).
@@ -272,13 +337,13 @@ impl ToolsScreen {
         &mut self.calcs[i]
     }
 
-    /// Shows `tool` (the palette, other screens). A calculator and Media open with
-    /// their form focused, ready to type; the others with the list focused.
+    /// Shows `tool` (the palette, other screens). Every tool but NDI opens with its
+    /// form focused, ready to type; NDI with the list focused.
     pub fn open(&mut self, tool: Tool) {
         self.sel = Tool::ALL.iter().position(|&t| t == tool).unwrap_or(0);
         self.focus = match tool {
-            Tool::Calc(_) | Tool::Media => ToolsFocus::Form,
-            _ => ToolsFocus::List,
+            Tool::Ndi => ToolsFocus::List,
+            _ => ToolsFocus::Form,
         };
     }
 
@@ -288,14 +353,26 @@ impl ToolsScreen {
         self.sel = self.sel.saturating_add_signed(delta).min(last);
     }
 
-    pub fn handle(&mut self, key: KeyEvent, cx: &mut Cx) {
-        if self.tool() == Tool::Media && self.focus != ToolsFocus::List {
-            return self.media_key(key, cx);
+    /// A key; the tab to go to (the NDI entry leads to Video → NDI Launch).
+    pub fn handle(&mut self, key: KeyEvent, cx: &mut Cx) -> Option<Tab> {
+        let tool = self.tool();
+        if tool == Tool::Timer && self.utils.timer.control_key(key, cx) {
+            return None;
+        }
+        if self.focus != ToolsFocus::List {
+            if tool == Tool::Media {
+                self.media_key(key, cx);
+                return None;
+            }
+            if tool.is_util() {
+                self.utils.handle(tool, key, &mut self.focus, cx);
+                return None;
+            }
         }
         if self.focus == ToolsFocus::Form {
             if let Some(c) = self.calc_mut() {
                 if c.form_key(key) != FormOutcome::Ignored {
-                    return;
+                    return None;
                 }
                 match key.code {
                     KeyCode::Esc => self.focus = ToolsFocus::List,
@@ -304,7 +381,7 @@ impl ToolsScreen {
                     }
                     _ => {}
                 }
-                return;
+                return None;
             }
             self.focus = ToolsFocus::List;
         }
@@ -321,6 +398,17 @@ impl ToolsScreen {
                 self.focus = ToolsFocus::Form;
             }
             KeyCode::Tab if self.tool() == Tool::Media => self.focus = ToolsFocus::Queue,
+            KeyCode::Enter | KeyCode::Right if self.tool() == Tool::Ndi => return Some(Tab::Video),
+            KeyCode::Enter | KeyCode::Right if self.tool().is_util() => {
+                self.focus = ToolsFocus::Form;
+            }
+            KeyCode::Tab if self.tool() == Tool::Search => {
+                self.focus = if self.utils.search.hits().is_empty() {
+                    ToolsFocus::Form
+                } else {
+                    ToolsFocus::Results
+                };
+            }
             KeyCode::PageUp | KeyCode::PageDown => {
                 if let Some(c) = self.calc_mut() {
                     c.scroll_key(key);
@@ -329,6 +417,7 @@ impl ToolsScreen {
             KeyCode::Char('c') => self.copy(cx),
             _ => {}
         }
+        None
     }
 
     /// A key for Media's form or queue.
@@ -393,6 +482,12 @@ impl ToolsScreen {
         if !self.body_area.contains(at) {
             return;
         }
+        if self.tool().is_util() {
+            if let Some(focus) = self.utils.on_mouse(self.tool(), m) {
+                self.focus = focus;
+            }
+            return;
+        }
         if self.tool() == Tool::Media {
             match self.media.on_mouse(m) {
                 Some(MediaClick::Form) => self.focus = ToolsFocus::Form,
@@ -425,9 +520,12 @@ impl ToolsScreen {
             let queue_focus = self.focus == ToolsFocus::Queue;
             return self.media.render(f, body, form_focus, queue_focus, !wide);
         }
+        if tool.is_util() {
+            return self.utils.render(tool, f, body, self.focus, !wide);
+        }
         match self.calc_mut() {
             Some(c) => c.render(f, body, form_focus, !wide),
-            None => render_placeholder(f, body, tool),
+            None => render_ndi(f, body),
         }
     }
 
@@ -497,19 +595,17 @@ impl ToolsScreen {
     }
 }
 
-/// A tool whose screen is not built yet: where to go meanwhile.
-fn render_placeholder(f: &mut Frame, area: Rect, tool: Tool) {
-    let blk = panel(&tool.title().to_uppercase(), MAGENTA, None);
+/// The NDI entry: the NDI tools are in the Video tab.
+fn render_ndi(f: &mut Frame, area: Rect) {
+    let blk = panel("NDI TOOLS", AMBER, Some("Enter open"));
     let inner = blk.inner(area).inner(Margin::new(1, 0));
     f.render_widget(blk, area);
     let lines = vec![
-        Line::from(Span::styled(
-            "Coming soon in the terminal UI.",
-            Style::new().fg(FG).bold(),
-        )),
+        Line::from(b("The NDI tools are in the Video tab.", FG)),
         Line::default(),
-        dim_line("From the command line:"),
-        Line::from(s(tool.cli_hint(), CYAN)),
+        dim_line("Check, Services, Access Manager and Launch, beside the displays."),
+        Line::default(),
+        Line::from(vec![s("Enter", CYAN), s(" opens Video → NDI Launch.", DIM)]),
     ];
     f.render_widget(Paragraph::new(lines), inner);
 }

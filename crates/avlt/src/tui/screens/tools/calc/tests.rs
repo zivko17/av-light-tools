@@ -467,8 +467,10 @@ fn list_moves_and_copies() {
     assert_eq!(scr.tool(), Tool::Timer);
     press(&mut scr, &[key(KeyCode::Down), key(KeyCode::Enter)]);
     assert_eq!(scr.tool(), Tool::Timer);
-    assert_eq!(scr.focus(), ToolsFocus::List, "a placeholder has no form");
+    assert_eq!(scr.focus(), ToolsFocus::Form);
     assert!(press(&mut scr, &[ch('c')]).is_empty());
+    press(&mut scr, &[key(KeyCode::Esc)]);
+    assert_eq!(scr.focus(), ToolsFocus::List);
     press(&mut scr, &[key(KeyCode::Home), key(KeyCode::Up)]);
     assert_eq!(scr.tool(), Tool::Calc(CalcKind::Subnet));
     // An error: nothing copied.
@@ -565,8 +567,11 @@ fn renders_each_calc() {
                 assert!(s.contains("RESULT"), "{w}×{h} {k:?}\n{s}");
             } else if tool == Tool::Media {
                 assert!(s.contains("QUEUE"), "{w}×{h} {tool:?}\n{s}");
+            } else if tool == Tool::Ndi {
+                assert!(s.contains("NDI TOOLS"), "{w}×{h} {tool:?}\n{s}");
             } else {
-                assert!(s.contains("Coming soon"), "{w}×{h} {tool:?}\n{s}");
+                let title = tool.title().to_uppercase();
+                assert!(s.contains(&title), "{w}×{h} {tool:?}\n{s}");
             }
         }
     }

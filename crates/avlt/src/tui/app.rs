@@ -300,6 +300,11 @@ impl App {
         &self.tools
     }
 
+    #[cfg(test)]
+    pub(crate) fn tools_mut(&mut self) -> &mut ToolsScreen {
+        &mut self.tools
+    }
+
     /// The Scan screen.
     #[cfg(test)]
     pub(crate) fn scan_screen(&self) -> (&ScanScreen, &ScanState) {
@@ -389,6 +394,10 @@ impl App {
             Event::Mouse(m) => self.on_mouse(m, &mut fx),
             Event::Tick => {
                 self.feeds.on_tick(Instant::now(), &self.runner);
+                // The timer counts on every tab.
+                if let Some(n) = self.tools.on_tick(Instant::now(), &self.runner) {
+                    self.notice = Some((n, Instant::now()));
+                }
                 if self.tab == Tab::Network {
                     self.network
                         .on_tick(Instant::now(), &self.feeds, &self.runner);
@@ -492,7 +501,7 @@ impl App {
             Tab::Audio => self.audio.handle(k, &self.feeds, &mut cx),
             Tab::Video => self.video.handle(k, &self.feeds, &mut cx),
             Tab::Edid => self.edid.handle(k, &self.feeds, &mut cx),
-            Tab::Tools => self.tools.handle(k, &mut cx),
+            Tab::Tools => goto = self.tools.handle(k, &mut cx),
         }
         let Cx {
             effects, notice, ..
@@ -505,9 +514,14 @@ impl App {
             if tab == Tab::Audio {
                 self.audio.open(from == Tab::System);
             }
-            // System's `m` opens the display mode; Home's Video panel the displays.
+            // System's `m` opens the display mode; Home's Video panel the displays;
+            // Tools' NDI entry NDI Launch.
             if tab == Tab::Video {
-                self.video.open(VideoPane::Displays);
+                self.video.open(if from == Tab::Tools {
+                    VideoPane::NdiLaunch
+                } else {
+                    VideoPane::Displays
+                });
                 if from == Tab::System {
                     self.video.open_mode();
                 }
