@@ -25,7 +25,8 @@ pub trait Wake: Send + Sync + 'static {
 pub type Waker = Arc<dyn Wake>;
 
 /// A waker that does nothing (tests, and UIs that poll on a timer).
-#[cfg_attr(not(test), allow(dead_code))] // used by tests of every UI built on the runner
+// Only tests use it so far; drop the allow once the TUI uses it.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct NoWake;
 
 impl Wake for NoWake {
@@ -491,7 +492,12 @@ pub(crate) mod tests {
             Ok(1)
         }));
         wait(&mut task);
-        // One send for the progress message and one for the final result.
+        // One send for the progress message and one for the final result. The wake runs
+        // after the message is queued, so give the worker a moment to finish it.
+        let end = Instant::now() + Duration::from_secs(2);
+        while count.load(Ordering::SeqCst) < 2 && Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(2));
+        }
         assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
