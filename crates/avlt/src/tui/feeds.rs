@@ -118,6 +118,22 @@ impl PingTrack {
             sent: 0,
         }
     }
+
+    /// Counts one ping: a reply sets `last_ms` and feeds the sparkline; a timeout clears
+    /// `last_ms` and counts as lost.
+    pub fn record(&mut self, reply_ms: Option<f64>) {
+        self.sent += 1;
+        match reply_ms {
+            Some(ms) => {
+                self.last_ms = Some(ms);
+                self.hist.push(ms);
+            }
+            None => {
+                self.last_ms = None;
+                self.lost += 1;
+            }
+        }
+    }
 }
 
 /// A connected display's EDID, decoded and checked.
@@ -163,18 +179,7 @@ pub fn apply_ping_round(tracks: &mut [PingTrack], round: &PingRound) {
             continue;
         };
         t.ip = h.ip;
-        t.sent += 1;
-        match h.latency_ms {
-            Some(ms) => {
-                let ms = ms as f64;
-                t.last_ms = Some(ms);
-                t.hist.push(ms);
-            }
-            None => {
-                t.last_ms = None;
-                t.lost += 1;
-            }
-        }
+        t.record(h.latency_ms.map(|ms| ms as f64));
     }
 }
 

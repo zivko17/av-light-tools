@@ -23,13 +23,16 @@ const RECENT: usize = 5;
 const GROUP_W: usize = 9;
 const TITLE_W: usize = 25;
 
-/// Something a screen does from the palette. Grows with the screens: `Scan` (Task 9),
-/// `Kill`, `Cleanup`, `Reports` (Task 11), `ExportEdid` (Task 12).
+/// Something a screen does from the palette. Grows with the screens: `Kill`, `Cleanup`,
+/// `Reports` (Task 11), `ExportEdid` (Task 12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {}
+pub enum Action {
+    /// Scan the subnet (opens tab 3).
+    Scan,
+}
 
 /// Where an entry takes the user.
-// Host, Display and Action entries come from the screens of Tasks 10-12.
+// Display entries come from the EDID screen (Task 12).
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
@@ -50,6 +53,13 @@ pub struct Entry {
     pub title: String,
     pub detail: String,
     pub target: Target,
+}
+
+/// Whether two entries are the same command for "Recent": by target, since a host's or
+/// display's title and detail change as more is known about it; tab targets are shared
+/// by a tab and its CLI commands, so those also compare titles.
+fn same_entry(a: &Entry, b: &Entry) -> bool {
+    a.target == b.target && (!matches!(a.target, Target::Tab(_)) || a.title == b.title)
 }
 
 /// Scores how well `query` matches `text`, ignoring case; `None` unless every char of
@@ -244,6 +254,12 @@ impl Palette {
         self.open = true;
         self.input.clear();
         self.items = self.base.iter().chain(&self.screen).cloned().collect();
+        // Recent entries take their current title and detail.
+        for r in &mut self.recent {
+            if let Some(e) = self.items.iter().find(|e| same_entry(e, r)) {
+                *r = e.clone();
+            }
+        }
         self.refilter();
     }
 
@@ -267,7 +283,7 @@ impl Palette {
             let recent = self
                 .recent
                 .iter()
-                .filter_map(|r| self.items.iter().position(|e| e == r));
+                .filter_map(|r| self.items.iter().position(|e| same_entry(e, r)));
             let mut order: Vec<usize> = recent.collect();
             let rest: Vec<usize> = (0..self.items.len())
                 .filter(|i| !order.contains(i))
@@ -321,7 +337,7 @@ impl Palette {
     /// Runs the selected entry: remembers it in "Recent", closes and returns its target.
     fn run_selected(&mut self) -> Option<Target> {
         let entry = self.selected()?.clone();
-        self.recent.retain(|e| e != &entry);
+        self.recent.retain(|e| !same_entry(e, &entry));
         self.recent.insert(0, entry.clone());
         self.recent.truncate(RECENT);
         self.close();
@@ -658,5 +674,59 @@ mod tests {
             p.handle(key(KeyCode::Enter)),
             Some(Target::Host(std::net::Ipv4Addr::new(192, 168, 1, 40)))
         );
+    }
+
+    fn host(last: u8, title: &str, detail: &str) -> Entry {
+        Entry {
+            group: "scan",
+            title: title.into(),
+            detail: detail.into(),
+            target: Target::Host(std::net::Ipv4Addr::new(192, 168, 1, last)),
+        }
+    }
+
+    #[test]
+    fn recent_matches_by_target() {
+        let mut p = Palette::new();
+        p.set_screen_entries(vec![host(71, "192.168.1.71", "")]);
+        p.open();
+        typed(&mut p, "192.168.1.71");
+        p.handle(key(KeyCode::Enter));
+        // The host got a name and a vendor since: still the same recent entry.
+        p.set_screen_entries(vec![host(71, "ptz-stage-r  192.168.1.71", "Panasonic")]);
+        p.open();
+        let first = p.selected().unwrap();
+        assert_eq!(first.title, "ptz-stage-r  192.168.1.71");
+        assert_eq!(p.recent.len(), 1);
+        // Entries sharing a tab target stay distinct.
+        for q in ["Network", "net scan", "Network"] {
+            p.open();
+            typed(&mut p, q);
+            p.handle(key(KeyCode::Enter));
+        }
+        let titles: Vec<&str> = p.recent.iter().map(|e| e.title.as_str()).collect();
+        assert_eq!(titles, ["Network", "net scan", "ptz-stage-r  192.168.1.71"]);
+    }
+
+    #[test]
+    fn render_at_tiny_sizes() {
+        use ratatui::Terminal;
+        use ratatui::backend::TestBackend;
+        let mut p = Palette::new();
+        p.open();
+        typed(&mut p, "net");
+        for (w, h) in [
+            (1, 1),
+            (2, 1),
+            (3, 3),
+            (5, 2),
+            (8, 4),
+            (20, 5),
+            (40, 10),
+            (99, 29),
+        ] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| p.render(f, f.area())).unwrap();
+        }
     }
 }

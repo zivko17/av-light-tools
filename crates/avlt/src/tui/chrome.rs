@@ -12,10 +12,14 @@ use super::app::{Notice, Tab};
 use super::theme::{AMBER, BG, CYAN, DIM, FAINT, FG, GREEN, MIN_SIZE, SEL, level_color};
 use super::widgets::panel;
 
+/// Keys listed in the footer before the active screen's.
+const FOOTER_LEAD: [(&str, &str); 1] = [("1-8", "tab")];
 /// Keys listed in the footer after the active screen's.
 const FOOTER_KEYS: [(&str, &str); 2] = [("?", "help"), ("q", "quit")];
 /// The footer while the help is open.
 const HELP_FOOTER: [(&str, &str); 2] = [("Esc", "close"), ("q", "quit")];
+/// Width of the footer's right side (`Ctrl+P commands `).
+const FOOTER_RIGHT: u16 = 16;
 
 /// The keys that work everywhere, for the `?` help.
 const GLOBAL_KEYS: [(&str, &str); 6] = [
@@ -101,8 +105,9 @@ pub fn render_header(
     tab_areas
 }
 
-/// The footer: the `notice` if any; otherwise the active screen's `keys` then `?` and `q`
-/// (or the help's keys while it is open), and `Ctrl+P commands` on the right.
+/// The footer: the `notice` if any; otherwise `1-8`, the active screen's `keys`, then `?`
+/// and `q` (or the help's keys while it is open), and `Ctrl+P commands` on the right. The
+/// screen's last keys are left out when they do not fit (all of them are in the help).
 pub fn render_footer(
     f: &mut Frame,
     area: Rect,
@@ -117,18 +122,38 @@ pub fn render_footer(
         ]);
         return f.render_widget(Paragraph::new(line), area);
     }
-    let mut spans = vec![Span::raw(" ")];
-    let keys: Vec<&(&str, &str)> = if help {
+    let key_spans = |k: &str, d: &str| {
+        [
+            Span::styled(format!(" {k} "), Style::new().fg(BG).bg(DIM).bold()),
+            Span::styled(format!(" {d}   "), Style::new().fg(DIM)),
+        ]
+    };
+    let width = |list: &[&(&str, &str)]| {
+        list.iter()
+            .map(|(k, d)| line_width(&key_spans(k, d)))
+            .sum::<u16>()
+            + 1
+    };
+    let list: Vec<&(&str, &str)> = if help {
         HELP_FOOTER.iter().collect()
     } else {
-        keys.iter().chain(&FOOTER_KEYS).collect()
+        let room = area.width.saturating_sub(FOOTER_RIGHT);
+        let mut shown = keys.len();
+        loop {
+            let list: Vec<_> = FOOTER_LEAD
+                .iter()
+                .chain(&keys[..shown])
+                .chain(&FOOTER_KEYS)
+                .collect();
+            if shown == 0 || width(&list) <= room {
+                break list;
+            }
+            shown -= 1;
+        }
     };
-    for (k, d) in keys {
-        spans.push(Span::styled(
-            format!(" {k} "),
-            Style::new().fg(BG).bg(DIM).bold(),
-        ));
-        spans.push(Span::styled(format!(" {d}   "), Style::new().fg(DIM)));
+    let mut spans = vec![Span::raw(" ")];
+    for (k, d) in list {
+        spans.extend(key_spans(k, d));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), area);
     let right = Line::from(vec![
@@ -192,7 +217,7 @@ pub fn render_size_warning(f: &mut Frame, area: Rect) {
             Style::new().fg(AMBER).bold(),
         )),
         Line::from(Span::styled(
-            format!("Now {}×{}", area.width, area.height),
+            format!("Now {}×{} · Ctrl+C quits", area.width, area.height),
             Style::new().fg(DIM),
         )),
     ];

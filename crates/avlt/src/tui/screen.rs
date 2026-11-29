@@ -28,11 +28,11 @@ pub trait Screen {
     }
 }
 
-/// A tab whose screen is not built yet: no entries, only the tab keys.
+/// A tab whose screen is not built yet: no entries and no keys of its own.
 pub struct Placeholder;
 
 impl Screen for Placeholder {
     fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
-        &[("1-8", "tab")]
+        &[]
     }
 }

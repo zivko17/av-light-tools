@@ -21,8 +21,10 @@ use ratatui::widgets::Block;
 use super::chrome;
 use super::event::Event;
 use super::feeds::Feeds;
-use super::palette::{Palette, Target};
+use super::palette::{Action, Entry, Palette, Target};
 use super::screen::{Placeholder, Screen};
+use super::screens::home::HomeScreen;
+use super::screens::scan::{ScanScreen, ScanState, start_scan};
 use super::theme::{AMBER, BG, BLUE, CYAN, DIM, FG, GREEN, MAGENTA, MIN_SIZE, graph_marker};
 use super::widgets::Confirm;
 use crate::jobs::Runner;
@@ -106,7 +108,7 @@ impl Tab {
 }
 
 /// Something only the main loop can do (I/O, leaving the loop).
-// Copy, OpenUrl and RelaunchAdmin come from the screens and dialogs of Tasks 10-12.
+// RelaunchAdmin comes from the dialogs of Tasks 11-12.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -125,7 +127,7 @@ pub struct Notice {
 
 /// What a screen gets when it handles an event: the runner to start jobs, whether the
 /// process is elevated, and where to put effects and a notice.
-// The screens of Tasks 9-12 read `runner` and `admin`.
+// The screens of Tasks 11-12 read `admin`.
 #[allow(dead_code)]
 pub struct Cx<'a> {
     pub runner: &'a Runner,
@@ -148,6 +150,12 @@ pub struct App {
     marker: Marker,
     /// The live data the screens read (always running; not counted by [`App::busy`]).
     feeds: Feeds,
+    /// The session's scan, shown by Home and Scan.
+    scan_state: ScanState,
+    home: HomeScreen,
+    scan: ScanScreen,
+    /// The last draw was below [`MIN_SIZE`]: only the size warning is visible.
+    too_small: bool,
     notice: Option<(Notice, Instant)>,
     /// Where each tab name was drawn in the header, for clicks.
     tab_areas: Vec<(Rect, Tab)>,
@@ -177,6 +185,10 @@ impl App {
             palette: Palette::new(),
             marker: graph_marker(config.graphs, wt_session),
             feeds,
+            scan_state: ScanState::default(),
+            home: HomeScreen::default(),
+            scan: ScanScreen::default(),
+            too_small: false,
             notice: None,
             tab_areas: Vec::new(),
             host: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "-".to_string()),
@@ -195,18 +207,14 @@ impl App {
         self.help = false;
     }
 
-    /// The screen of `tab`. Every tab is a placeholder until Tasks 10-12 give it a
-    /// screen (`Tab::Scan => &self.scan`, ...).
+    /// The screen of `tab`; tabs without one yet (Tasks 11-12) are placeholders.
     fn screen_of(&self, tab: Tab) -> &dyn Screen {
         match tab {
-            Tab::Home
-            | Tab::Network
-            | Tab::Scan
-            | Tab::System
-            | Tab::Audio
-            | Tab::Video
-            | Tab::Edid
-            | Tab::Tools => &Placeholder,
+            Tab::Home => &self.home,
+            Tab::Scan => &self.scan,
+            Tab::Network | Tab::System | Tab::Audio | Tab::Video | Tab::Edid | Tab::Tools => {
+                &Placeholder
+            }
         }
     }
 
@@ -216,10 +224,32 @@ impl App {
     }
 
     /// The shared live data.
-    // The screens of Tasks 10-12 read it.
+    // Read by the Linux-only feeds test, and by the screens of Tasks 11-12.
     #[allow(dead_code)]
     pub fn feeds(&self) -> &Feeds {
         &self.feeds
+    }
+
+    /// The session's scan.
+    #[cfg(test)]
+    pub(crate) fn scan_state_mut(&mut self) -> &mut ScanState {
+        &mut self.scan_state
+    }
+
+    /// The Scan screen.
+    #[cfg(test)]
+    pub(crate) fn scan_screen(&self) -> (&ScanScreen, &ScanState) {
+        (&self.scan, &self.scan_state)
+    }
+
+    /// What the palette lists besides tabs and CLI commands: the screens' entries and
+    /// the scanned hosts.
+    pub fn palette_entries(&self) -> Vec<Entry> {
+        Tab::ALL
+            .iter()
+            .flat_map(|&t| self.screen_of(t).palette_entries())
+            .chain(self.scan_state.palette_entries())
+            .collect()
     }
 
     /// Stops the live feeds (at exit).
@@ -234,7 +264,7 @@ impl App {
         if self.test_busy {
             return true;
         }
-        Tab::ALL.iter().any(|&t| self.screen_of(t).busy())
+        self.scan_state.running || Tab::ALL.iter().any(|&t| self.screen_of(t).busy())
     }
 
     /// Shows `text` in the footer for [`NOTICE_TIME`].
@@ -265,8 +295,11 @@ impl App {
     /// Applies one event; returns what the main loop must do.
     pub fn handle(&mut self, ev: Event) -> Vec<Effect> {
         let mut fx = Vec::new();
-        // Every event (a `Wake` above all) brings the feeds' new samples in.
+        // Every event (a `Wake` above all) brings the jobs' new results in.
         self.feeds.poll();
+        self.scan_state.follow_adapter(&self.feeds.adapter);
+        self.scan_state.poll();
+        self.scan.poll(&mut self.scan_state);
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k, &mut fx),
             Event::Mouse(m) => self.on_mouse(m, &mut fx),
@@ -284,18 +317,21 @@ impl App {
     }
 
     /// Keys go, in order, to: `Ctrl+C`/`Ctrl+P` (always), the palette, the quit dialog,
-    /// the help, a focused text field of the screen, the global keys, the screen.
+    /// the help, a focused text field of the screen, the global keys, the screen. While
+    /// only the size warning is visible, nothing but `Ctrl+C` acts: no key reaches a
+    /// hidden overlay or screen.
     fn on_key(&mut self, k: KeyEvent, fx: &mut Vec<Effect>) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         match k.code {
             KeyCode::Char('c') if ctrl => return fx.push(Effect::Quit),
+            _ if self.too_small => return,
             KeyCode::Char('p') if ctrl => return self.open_palette(),
             _ => {}
         }
         if self.palette.is_open() {
             if let Some(target) = self.palette.handle(k) {
-                self.go_to(target);
+                self.go_to(target, fx);
             }
             return;
         }
@@ -332,10 +368,35 @@ impl App {
         }
     }
 
-    /// A key for the active screen. The placeholders take none; the screens of Tasks
-    /// 10-12 get it here with a [`Cx`].
+    /// A key for the active screen, with a [`Cx`]. The placeholders take none.
     fn screen_key(&mut self, k: KeyEvent, fx: &mut Vec<Effect>) {
-        let _ = (k, fx);
+        let mut cx = Cx {
+            runner: &self.runner,
+            admin: self.admin,
+            effects: Vec::new(),
+            notice: None,
+        };
+        let mut goto = None;
+        match self.tab {
+            Tab::Home => goto = self.home.handle(k, &mut self.scan_state, &mut cx),
+            Tab::Scan => self.scan.handle(k, &mut self.scan_state, &mut cx),
+            _ => {}
+        }
+        let Cx {
+            effects, notice, ..
+        } = cx;
+        self.finish(effects, notice, fx);
+        if let Some(tab) = goto {
+            self.set_tab(tab);
+        }
+    }
+
+    /// Takes a screen's effects and shows its notice.
+    fn finish(&mut self, effects: Vec<Effect>, notice: Option<Notice>, fx: &mut Vec<Effect>) {
+        fx.extend(effects);
+        if let Some(n) = notice {
+            self.notify(n.text, n.level);
+        }
     }
 
     /// `q`: quits, after asking when jobs are running.
@@ -368,30 +429,46 @@ impl App {
         if self.palette.is_open() {
             return;
         }
-        let entries = Tab::ALL
-            .iter()
-            .flat_map(|&t| self.screen_of(t).palette_entries())
-            .collect();
+        let entries = self.palette_entries();
         self.palette.set_screen_entries(entries);
         self.help = false;
         self.palette.open();
     }
 
     /// Goes where a palette entry points.
-    fn go_to(&mut self, target: Target) {
+    fn go_to(&mut self, target: Target, fx: &mut Vec<Effect>) {
         match target {
             Target::Tab(tab) => self.set_tab(tab),
-            // Scan and EDID select the host / display once they exist (Tasks 10, 12).
-            Target::Host(_) => self.set_tab(Tab::Scan),
+            Target::Host(ip) => {
+                self.set_tab(Tab::Scan);
+                self.scan.select_ip(ip, &self.scan_state);
+            }
+            // EDID selects the display once it exists (Task 12).
             Target::Display(_) => self.set_tab(Tab::Edid),
-            Target::Action(action) => match action {},
+            Target::Action(Action::Scan) => {
+                self.set_tab(Tab::Scan);
+                let mut cx = Cx {
+                    runner: &self.runner,
+                    admin: self.admin,
+                    effects: Vec::new(),
+                    notice: None,
+                };
+                start_scan(&mut self.scan_state, &mut cx);
+                let Cx {
+                    effects, notice, ..
+                } = cx;
+                self.finish(effects, notice, fx);
+            }
         }
     }
 
     fn on_mouse(&mut self, m: MouseEvent, fx: &mut Vec<Effect>) {
+        if self.too_small {
+            return;
+        }
         if self.palette.is_open() {
             if let Some(target) = self.palette.on_mouse(m) {
-                self.go_to(target);
+                self.go_to(target, fx);
             }
             return;
         }
@@ -405,21 +482,11 @@ impl App {
                 return self.set_tab(tab);
             }
         }
-        let mut cx = Cx {
-            runner: &self.runner,
-            admin: self.admin,
-            effects: Vec::new(),
-            notice: None,
-        };
-        // The active screen gets the event here: `screen.on_mouse(m, &mut cx)` (Tasks 10-12).
-        // The placeholders have nothing to click.
-        let _ = (&m, &mut cx);
-        let Cx {
-            effects, notice, ..
-        } = cx;
-        fx.extend(effects);
-        if let Some(n) = notice {
-            self.notify(n.text, n.level);
+        // The active screen; the placeholders have nothing to click.
+        match self.tab {
+            Tab::Home => self.home.on_mouse(m),
+            Tab::Scan => self.scan.on_mouse(m, &self.scan_state),
+            _ => {}
         }
     }
 
@@ -428,7 +495,8 @@ impl App {
         let area = f.area();
         f.render_widget(Block::new().style(Style::new().bg(BG).fg(FG)), area);
         self.tab_areas.clear();
-        if area.width < MIN_SIZE.0 || area.height < MIN_SIZE.1 {
+        self.too_small = area.width < MIN_SIZE.0 || area.height < MIN_SIZE.1;
+        if self.too_small {
             return chrome::render_size_warning(f, area);
         }
         let [header, _, body, footer] = Layout::vertical([
@@ -439,7 +507,17 @@ impl App {
         ])
         .areas(area);
         self.tab_areas = chrome::render_header(f, header, self.tab, &self.host, self.admin);
-        chrome::render_placeholder(f, body, self.tab);
+        match self.tab {
+            Tab::Home => {
+                self.home
+                    .render(f, body, &self.scan_state, &self.feeds, self.marker);
+            }
+            Tab::Scan => {
+                self.scan
+                    .render(f, body, &self.scan_state, &self.feeds, self.marker);
+            }
+            _ => chrome::render_placeholder(f, body, self.tab),
+        }
         let keys = self.screen().screen_keys();
         chrome::render_footer(f, footer, self.current_notice(), keys, self.help);
         if self.help {
@@ -575,8 +653,21 @@ mod tests {
     #[test]
     #[ignore = "prints the screen: cargo test -p avlt show_screen -- --ignored --nocapture"]
     fn show_screen() {
-        let mut a = app();
+        let runner = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
+        let feeds = crate::tui::screens::sample::feeds();
+        let mut a = App::with_feeds(runner, TuiConfig::default(), false, feeds);
+        *a.scan_state_mut() = crate::tui::screens::sample::scan_state();
         println!("{}", draw(&mut a, 170, 48));
+        a.handle(key('3'));
+        a.go_to(
+            Target::Host(std::net::Ipv4Addr::new(192, 168, 1, 71)),
+            &mut Vec::new(),
+        );
+        println!("{}", draw(&mut a, 170, 48));
+        println!("{}", draw(&mut a, 120, 30));
+        a.handle(key('1'));
+        println!("{}", draw(&mut a, 100, 30));
+        println!("{}", draw(&mut a, 120, 40));
         a.handle(key('?'));
         println!("{}", draw(&mut a, 100, 30));
         a.handle(code(KeyCode::Esc));
@@ -815,5 +906,181 @@ mod tests {
         ] {
             draw(&mut a, w, h);
         }
+    }
+
+    fn mouse(kind: MouseEventKind, x: usize, y: usize) -> Event {
+        Event::Mouse(MouseEvent {
+            kind,
+            column: u16::try_from(x).unwrap(),
+            row: u16::try_from(y).unwrap(),
+            modifiers: KeyModifiers::NONE,
+        })
+    }
+
+    fn sample_scan_app() -> App {
+        let mut a = app();
+        *a.scan_state_mut() = crate::tui::screens::sample::scan_state();
+        a
+    }
+
+    fn selected(a: &App) -> Option<std::net::Ipv4Addr> {
+        let (scr, state) = a.scan_screen();
+        scr.selected_ip(state)
+    }
+
+    fn ip(last: u8) -> std::net::Ipv4Addr {
+        std::net::Ipv4Addr::new(192, 168, 1, last)
+    }
+
+    #[test]
+    fn scan_mouse_select_and_wheel() {
+        let mut a = sample_scan_app();
+        a.handle(key('3'));
+        let s = draw(&mut a, 170, 48);
+        // The third data row: 192.168.1.20.
+        let (y, line) = s
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains("192.168.1.20 "))
+            .unwrap_or_else(|| panic!("{s}"));
+        let x = line[..line.find("192.168.1.20").unwrap()].chars().count();
+        a.handle(mouse(MouseEventKind::Down(MouseButton::Left), x, y));
+        assert_eq!(selected(&a), Some(ip(20)));
+        a.handle(mouse(MouseEventKind::ScrollDown, x, y));
+        assert_eq!(selected(&a), Some(ip(31)), "+3 rows");
+        for _ in 0..10 {
+            a.handle(mouse(MouseEventKind::ScrollDown, x, y));
+        }
+        assert_eq!(selected(&a), Some(ip(142)), "stops at the end");
+        a.handle(mouse(MouseEventKind::ScrollUp, x, y));
+        assert_eq!(selected(&a), Some(ip(70)), "-3 rows");
+        // A click on the header selects nothing new.
+        let hy = s.lines().position(|l| l.contains("VENDOR")).unwrap();
+        a.handle(mouse(MouseEventKind::Down(MouseButton::Left), x, hy));
+        assert_eq!(selected(&a), Some(ip(70)));
+    }
+
+    #[test]
+    fn palette_lists_hosts() {
+        let mut a = app();
+        let st = a.scan_state_mut();
+        for last in [1, 71] {
+            st.apply(avlt_platform::net::ScanEvent::Alive {
+                ip: ip(last),
+                latency_ms: 1,
+            });
+        }
+        let entries = a.palette_entries();
+        for last in [1, 71] {
+            assert!(
+                entries.iter().any(|e| e.target == Target::Host(ip(last))
+                    && e.title.contains(&ip(last).to_string())),
+                "{entries:#?}"
+            );
+        }
+    }
+
+    #[test]
+    fn palette_host_opens_scan_with_it_selected() {
+        let mut a = sample_scan_app();
+        a.handle(ctrl_p());
+        typed(&mut a, "ptz-stage-r");
+        a.handle(code(KeyCode::Enter));
+        assert_eq!(a.tab(), Tab::Scan);
+        assert_eq!(selected(&a), Some(ip(71)));
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("╭ 192.168.1.71 "), "{s}");
+    }
+
+    #[test]
+    fn palette_scan_action() {
+        let mut a = app();
+        a.handle(ctrl_p());
+        typed(&mut a, "scan subnet");
+        assert_eq!(
+            a.palette.selected().map(|e| e.target),
+            Some(Target::Action(Action::Scan))
+        );
+        a.handle(code(KeyCode::Enter));
+        assert_eq!(a.tab(), Tab::Scan);
+        // No adapter in tests: a notice instead of a scan.
+        let s = draw(&mut a, 170, 48);
+        assert!(
+            s.lines()
+                .last()
+                .unwrap()
+                .contains("No network adapter with IPv4"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn running_scan_is_busy() {
+        let mut a = app();
+        let st = a.scan_state_mut();
+        *st = crate::tui::screens::scan::ScanState::fixed(Some((ip(0), 24)), Vec::new());
+        st.running = true;
+        assert!(a.busy());
+        assert!(a.handle(key('q')).is_empty(), "asks first");
+    }
+
+    #[test]
+    fn small_terminal_hides_and_freezes_overlays() {
+        let mut a = app();
+        a.handle(ctrl_p());
+        draw(&mut a, 99, 30);
+        // The palette is not visible: keys and clicks do nothing.
+        assert!(a.handle(key('q')).is_empty());
+        a.handle(code(KeyCode::Esc));
+        a.handle(mouse(MouseEventKind::Down(MouseButton::Left), 0, 0));
+        assert!(a.palette.is_open());
+        assert_eq!(a.palette.query(), "");
+        // Ctrl+C still quits.
+        let ctrl_c = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!(a.handle(ctrl_c), vec![Effect::Quit]);
+        // Back to a usable size: the palette is there and takes keys again.
+        assert!(draw(&mut a, 170, 48).contains("COMMANDS"));
+        a.handle(code(KeyCode::Esc));
+        assert!(!a.palette.is_open());
+        // Same for the quit dialog and the screens.
+        a.test_busy = true;
+        a.handle(key('q'));
+        draw(&mut a, 60, 20);
+        assert!(a.handle(key('y')).is_empty(), "hidden dialog not answered");
+        draw(&mut a, 170, 48);
+        assert_eq!(a.handle(key('y')), vec![Effect::Quit]);
+    }
+
+    #[test]
+    fn footer_lists_tab_keys_and_fits() {
+        let mut a = app();
+        a.handle(key('2'));
+        let s = draw(&mut a, 170, 48);
+        let last = s.lines().last().unwrap();
+        assert!(last.contains(" 1-8 ") && last.contains("tab"), "{last}");
+        a.handle(key('3'));
+        let s = draw(&mut a, 100, 30);
+        let last = s.lines().last().unwrap();
+        assert!(last.contains(" 1-8 "), "{last}");
+        assert!(last.contains(" q ") && last.contains("quit"), "{last}");
+        assert!(last.contains("Ctrl+P commands"), "{last}");
+        let s = draw(&mut a, 170, 48);
+        let last = s.lines().last().unwrap();
+        for (k, d) in a.screen().screen_keys() {
+            assert!(
+                last.contains(&format!(" {k} ")) && last.contains(d),
+                "{last}"
+            );
+        }
+    }
+
+    #[test]
+    fn placeholders_have_no_keys() {
+        let mut a = app();
+        a.handle(key('4'));
+        assert!(a.screen().screen_keys().is_empty());
+        a.handle(key('?'));
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("1-8"), "the help still lists the tab keys");
     }
 }

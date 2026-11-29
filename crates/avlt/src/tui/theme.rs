@@ -37,8 +37,6 @@ pub const SEL: Color = Color::Rgb(0x14, 0x30, 0x3C);
 /// Smallest usable terminal (columns, rows); below it a warning replaces the layout.
 pub const MIN_SIZE: (u16, u16) = (100, 30);
 /// From this width on, screens use the full layout of the mockup.
-// Home and the side panels switch layout on it (Tasks 10-12).
-#[allow(dead_code)]
 pub const FULL_COLS: u16 = 140;
 
 /// The color of a traffic-light level: green good, amber look, red problem.

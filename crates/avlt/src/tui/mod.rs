@@ -9,6 +9,7 @@ pub mod event;
 pub mod feeds;
 pub mod palette;
 pub mod screen;
+pub mod screens;
 pub mod theme;
 pub mod widgets;
 
