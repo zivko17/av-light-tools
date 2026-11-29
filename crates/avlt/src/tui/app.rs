@@ -632,6 +632,8 @@ mod tests {
     use crate::tui::event::Event;
     use crate::tui::test_util::draw;
     use avlt_core::config::TuiConfig;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
 
     /// An app whose feeds read nothing (no WMI, pings or HTTP in unit tests).
     fn app() -> App {
@@ -801,6 +803,88 @@ mod tests {
         a.handle(key('o'));
         typed(&mut a, "C:\\EDID\\x.bin");
         println!("{}", draw(&mut a, 120, 30));
+    }
+
+    /// One `<span>` per cell, in a dark window frame (the mockup exporter's approach).
+    fn buffer_html(buf: &ratatui::buffer::Buffer, title: &str) -> String {
+        use ratatui::style::Modifier;
+        let hex = |c: Color, def: Color| match if c == Color::Reset { def } else { c } {
+            Color::Rgb(r, g, b) => format!("#{r:02x}{g:02x}{b:02x}"),
+            _ => "#d0d8e2".to_string(),
+        };
+        let mut out = format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\"><style>\n\
+body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
+.win{{display:inline-block;border-radius:10px;overflow:hidden;box-shadow:0 20px 60px rgba(0,0,0,.6);border:1px solid #2a313c}}\n\
+.bar{{background:#1f2430;color:#9aa4b2;font-size:13px;padding:8px 14px;display:flex;gap:10px;align-items:center}}\n\
+.tab{{background:#0a0d13;color:#d0d8e2;padding:4px 14px;border-radius:6px 6px 0 0}}\n\
+.term{{background:#0a0d13;padding:10px 12px;font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;font-size:14px;line-height:19px}}\n\
+.r{{height:19px;white-space:pre;display:flex}}\n\
+.r span{{display:inline-block;width:8.4px;text-align:center;overflow:visible}}\n\
+</style></head><body><div class=\"win\"><div class=\"bar\"><span class=\"tab\">&gt;_ {title}</span><span style=\"margin-left:auto\">&#8212; &#9744; &#10005;</span></div><div class=\"term\">"
+        );
+        for y in 0..buf.area.height {
+            out.push_str("<div class=\"r\">");
+            for x in 0..buf.area.width {
+                let c = &buf[(x, y)];
+                let sym = if c.symbol().is_empty() {
+                    " "
+                } else {
+                    c.symbol()
+                };
+                let sym = sym
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;");
+                let bold = if c.modifier.contains(Modifier::BOLD) {
+                    "font-weight:700;"
+                } else {
+                    ""
+                };
+                out.push_str(&format!(
+                    "<span style=\"color:{};background:{};{bold}\">{sym}</span>",
+                    hex(c.fg, FG),
+                    hex(c.bg, BG)
+                ));
+            }
+            out.push_str("</div>");
+        }
+        out.push_str("</div></div></body></html>");
+        out
+    }
+
+    /// Writes `home|scan|system|edid.html` (170x48, sample data) into `$AVLT_SHOT_DIR`; a
+    /// Playwright script turns them into `docs/tui/*.png`.
+    #[test]
+    #[ignore = "AVLT_SHOT_DIR=/some/dir cargo test -p avlt export_readme_screenshots -- --ignored"]
+    fn export_readme_screenshots() {
+        let dir = std::env::var("AVLT_SHOT_DIR").unwrap();
+        let runner = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
+        let feeds = crate::tui::screens::sample::feeds();
+        let cfg = TuiConfig {
+            graphs: Some(avlt_core::config::GraphStyle::Braille),
+            ..TuiConfig::default()
+        };
+        let mut a = App::with_feeds(runner, cfg, false, feeds);
+        *a.scan_state_mut() = crate::tui::screens::sample::scan_state();
+        a.system_mut().extras = crate::tui::screens::sample::system_extras();
+        let shot = |a: &mut App, name: &str| {
+            let mut term = Terminal::new(TestBackend::new(170, 48)).unwrap();
+            term.draw(|f| a.render(f)).unwrap();
+            let html = buffer_html(term.backend().buffer(), "avlt");
+            std::fs::write(format!("{dir}/{name}.html"), html).unwrap();
+        };
+        shot(&mut a, "home");
+        a.handle(key('3'));
+        a.go_to(
+            Target::Host(std::net::Ipv4Addr::new(192, 168, 1, 71)),
+            &mut Vec::new(),
+        );
+        shot(&mut a, "scan");
+        a.handle(key('4'));
+        shot(&mut a, "system");
+        a.go_to(Target::Display(3), &mut Vec::new());
+        shot(&mut a, "edid");
     }
 
     #[test]

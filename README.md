@@ -6,7 +6,7 @@
 
 `avlt.exe` is one portable Windows x64 executable that replaces the PowerShell
 tools and both C# apps below: AV / IT calculators, EDID, network, system,
-media (FFmpeg), NDI and utilities, as a CLI **and** as a GUI. Nothing to
+media (FFmpeg), NDI and utilities, as a CLI, a terminal UI **and** a GUI. Nothing to
 install, no PowerShell profile, no runtime, no DLLs.
 
 ### Download
@@ -27,20 +27,24 @@ To verify it:
 ### Use
 
 ```powershell
-avlt --help                       # groups: calc, edid, net, sys, media, ndi, util, gui
+avlt                              # open the terminal UI (also: double-click avlt.exe)
+avlt tui                          # same, explicitly
+avlt --help                       # groups: calc, edid, net, sys, media, ndi, util, tui, gui
 avlt calc subnet 192.168.1.0/24
 avlt edid list
 avlt net scan
 avlt sys top
-avlt gui                          # open the graphical interface
+avlt gui                          # open the graphical interface (kept until phase 2)
 avlt net info --json              # every command can print JSON instead of text
 ```
 
-- **GUI.** Double-clicking `avlt.exe` opens the GUI, and so does any launcher
-  that starts it without a console (for example Task Scheduler with no
-  arguments). Always pass a subcommand in scheduled tasks and shortcuts, e.g.
-  `avlt.exe net scan --json`. From a terminal, `avlt` with no arguments prints
-  the help; `avlt gui` opens the GUI.
+- **Starting the UI.** Double-clicking `avlt.exe` opens the terminal UI (see
+  below) in a console window, and so does `avlt` with no arguments from a
+  terminal (with stdout redirected it prints the help instead); `avlt tui` does
+  the same explicitly. `avlt gui` still opens the
+  graphical interface, which stays available until phase 2 of the terminal UI
+  replaces it. Always pass a subcommand in scheduled tasks and shortcuts, e.g.
+  `avlt.exe net scan --json`: with no console there is no terminal to draw in.
 - **Output.** Colors only when stdout is a terminal; redirected output is plain
   text. `--json` prints the result as JSON.
 - **Exit codes.**
@@ -66,6 +70,46 @@ avlt net info --json              # every command can print JSON instead of text
 - **Existing files are never overwritten.** Outputs get a `_1`, `_2`... suffix
   on name collisions.
 
+### Terminal UI
+
+`avlt` (no arguments) or `avlt tui` opens a full-screen interface with eight
+tabs. Phase 1 ships **Home**, **Scan**, **System** and **EDID**; Network,
+Audio, Video and Tools show a "Coming soon" page with the matching CLI command.
+It needs at least 100x30 characters, draws its full layout from 140 columns, and
+is best maximized (the screenshots are 170x48). Everything that changes the
+system asks for confirmation first, EDID is read-only, protected processes can
+never be closed from it, and the terminal is always restored on exit.
+
+![Home](docs/tui/home.png)
+![Scan](docs/tui/scan.png)
+![System](docs/tui/system.png)
+![EDID](docs/tui/edid.png)
+
+Global keys (each screen lists its own in the footer):
+
+| Key | Action |
+|-----|--------|
+| `1`-`8` | Switch tab (or click its name) |
+| `Ctrl+P`, `:` | Command palette: jump to a tab, host, display or command |
+| `?` | Help for the current screen |
+| `r` | Refresh live data |
+| `q` | Quit (asks first while jobs are running) |
+| `Ctrl+C` | Quit, even while typing |
+
+Settings go in an optional `[tui]` table of `avlt.toml`:
+
+| Key | Meaning |
+|-----|---------|
+| `watch` | Latency targets shown on Home, e.g. `["192.168.1.20", "1.1.1.1"]` (default: gateway + `1.1.1.1`) |
+| `graphs` | `"braille"` or `"block"`. Default: braille in Windows Terminal, block elsewhere |
+
+On the classic Windows 10 console (conhost) braille glyphs are often missing, so
+the graphs use block characters there; set `graphs` to force one style.
+
+> **Older `avlt.exe` versions reject an `avlt.toml` that has a `[tui]` table**
+> (unknown field). If you share one `avlt.toml` between several copies of
+> avlt, update them all, or keep `[tui]` out of the old ones.
+
 ### Portable mode and output folder
 
 If `avlt.toml` or an `_OUTPUT` folder sits next to `avlt.exe`, avlt runs in
@@ -80,7 +124,8 @@ registry and no profile is touched.
 
 Everything is optional. Copy [`avlt.example.toml`](avlt.example.toml) next to the
 exe as `avlt.toml` to set the default network adapter (`iface`), the weather
-city, the output folder and named static-IP profiles for `avlt net setip`.
+city, the output folder, named static-IP profiles for `avlt net setip` and the
+terminal UI's `[tui]` settings.
 
 ### External tools (optional)
 
@@ -162,7 +207,7 @@ command and exits with code 3.
 **Not ported:**
 
 - The interactive menus (`tools`, `nettools`, `calc`, `edid`, `ndi`, `audiotools`)
-  are replaced by the GUI (`avlt gui`).
+  are replaced by the terminal UI (`avlt`); the GUI (`avlt gui`) stays available until phase 2.
 - `av`, `convert` (video) and `dl` (yt-dlp) belonged to the separate AVTools
   module, which was never part of this repository. `avlt media` covers audio only.
 - `REATools.ps1`, `CueDeck.ps1`, the Ventoy scripts, `Setup-NewPC.ps1`,

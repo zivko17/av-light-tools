@@ -38,6 +38,8 @@ jobs:
         run: |
           test -f target/release/avlt.exe
           target/release/avlt.exe --version
+          target/release/avlt.exe --help
+          target/release/avlt.exe tui --help
       - name: Smoke test (net)
         shell: bash
         run: |
