@@ -1,13 +1,12 @@
-//! The boxes `x` (cleanup), `a` (audio services) and `m` (display mode) open over the
-//! System tab, and `i`'s reports box frame. Every change they lead to goes through a
-//! [`Confirm`] whose focus starts on Cancel.
+//! The boxes `x` (cleanup) and `m` (display mode) open over the System tab, and `i`'s
+//! reports box frame. Every change they lead to goes through a [`Confirm`] whose focus
+//! starts on Cancel. (The audio services live in the Audio tab: `a` goes there.)
 
 use std::time::Instant;
 
 use avlt_core::sys::display::{pick_mode, refresh_rates, resolutions};
 use avlt_core::sys::format::{Level, freed_text};
-use avlt_core::sys::is_dante_service;
-use avlt_core::sys::model::{CleanStatus, Display, DisplayMode, ServiceStatus};
+use avlt_core::sys::model::{CleanStatus, Display, DisplayMode};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Margin, Position, Rect};
@@ -18,7 +17,7 @@ use ratatui::widgets::{Block, BorderType, Cell, Clear, Paragraph, Row, Table};
 use super::{SysAction, SystemScreen, WHEEL_ROWS, notice};
 use crate::jobs::Status;
 use crate::tui::app::Cx;
-use crate::tui::feeds::{Feeds, Slot};
+use crate::tui::feeds::Feeds;
 use crate::tui::screens::{b, dim_line, s, slot_line};
 use crate::tui::theme::{AMBER, BLUE, CYAN, DIM, FAINT, FG, GREEN, RAISED, RED, SEL};
 use crate::tui::widgets::{Confirm, ListState};
@@ -28,7 +27,6 @@ use crate::tui::widgets::{Confirm, ListState};
 pub enum Overlay {
     Reports,
     Cleanup,
-    Services,
     Mode(ModeStep),
 }
 
@@ -94,31 +92,6 @@ impl SystemScreen {
                 KeyCode::Enter => self.ask_cleanup(),
                 _ => {}
             },
-            Overlay::Services => {
-                let list = feeds.audio_services.ready().map_or(&[][..], Vec::as_slice);
-                self.sync_service(list);
-                match key.code {
-                    KeyCode::Esc => self.overlay = None,
-                    KeyCode::Enter => {
-                        // By name: the list is read again every few seconds.
-                        let svc = self
-                            .service_sel
-                            .as_ref()
-                            .and_then(|n| list.iter().find(|s| &s.name == n));
-                        if let Some(svc) = svc {
-                            self.ask_restart(svc, cx);
-                        }
-                    }
-                    code => {
-                        move_list(&mut self.overlay_list, code, list.len());
-                        self.service_sel = self
-                            .overlay_list
-                            .selected()
-                            .and_then(|i| list.get(i))
-                            .map(|s| s.name.clone());
-                    }
-                }
-            }
             Overlay::Mode(step) => self.mode_key(key, step, feeds, cx),
         }
     }
@@ -145,73 +118,6 @@ impl SystemScreen {
             "Clean up",
             SysAction::Cleanup,
         ));
-    }
-
-    /// Enter on a service: "Restart …?" as administrator, else the offer to relaunch.
-    /// Keeps the services list on the selected service (by name) while the list is read
-    /// again; a service that went away leaves the row where it was.
-    fn sync_service(&mut self, list: &[ServiceStatus]) {
-        let pos = self
-            .service_sel
-            .as_ref()
-            .and_then(|n| list.iter().position(|s| &s.name == n));
-        match pos {
-            Some(p) => self.overlay_list.select(Some(p)),
-            None => self.overlay_list.clamp(list.len()),
-        }
-        self.service_sel = self
-            .overlay_list
-            .selected()
-            .and_then(|i| list.get(i))
-            .map(|s| s.name.clone());
-    }
-
-    /// Enter on a service: "Restart …?" (named as Windows shows it, and with what stops)
-    /// as administrator, else the offer to relaunch.
-    fn ask_restart(&mut self, svc: &ServiceStatus, cx: &mut Cx) {
-        if self.restart.is_running() {
-            cx.notice = Some(notice("A service restart is running", Some(Level::Warn)));
-            return;
-        }
-        let name = svc.name.clone();
-        let shown = if svc.description.trim().is_empty() {
-            name.clone()
-        } else {
-            svc.description.clone()
-        };
-        let fg = |t: &str| Line::styled(t.to_string(), Style::new().fg(FG));
-        let dim = |t: String| Line::styled(t, Style::new().fg(DIM));
-        self.confirm = Some(if cx.admin {
-            let mut lines = vec![dim(format!("Service {name}"))];
-            if is_dante_service(&name) {
-                lines.push(fg("Dante network audio drops while it restarts,"));
-                lines.push(fg("and Dante Virtual Soundcard may lose clocking."));
-            } else {
-                lines.push(fg("Audio stops for a moment."));
-            }
-            Confirm::new(
-                format!("Restart {shown}?"),
-                lines,
-                "Restart",
-                SysAction::RestartService(name),
-            )
-        } else {
-            Confirm::new(
-                "Administrator required",
-                vec![
-                    Line::styled(
-                        format!("Restarting {shown} needs administrator rights."),
-                        Style::new().fg(FG),
-                    ),
-                    Line::styled(
-                        "avlt starts again as administrator; this one closes.",
-                        Style::new().fg(DIM),
-                    ),
-                ],
-                "Relaunch as administrator",
-                SysAction::RelaunchAdmin,
-            )
-        });
     }
 
     /// The display-mode steps: display, resolution, refresh rate, then the dialog.
@@ -305,9 +211,8 @@ impl SystemScreen {
     }
 
     /// A click on an overlay row selects it; the wheel moves the selection. In the
-    /// services box the new row's service becomes the one Enter restarts (the list is
-    /// kept on it by name); in the reports box the report shown starts at its top.
-    pub(super) fn overlay_mouse(&mut self, m: MouseEvent, feeds: &Feeds) {
+    /// reports box the report shown starts at its top.
+    pub(super) fn overlay_mouse(&mut self, m: MouseEvent) {
         let list = match self.overlay {
             Some(Overlay::Reports) => &mut self.reports.list,
             Some(_) => &mut self.overlay_list,
@@ -332,14 +237,6 @@ impl SystemScreen {
         let moved = clicked || list.selected() != before;
         match self.overlay {
             Some(Overlay::Reports) if moved => self.reports.scroll = 0,
-            Some(Overlay::Services) => {
-                let services = feeds.audio_services.ready().map_or(&[][..], Vec::as_slice);
-                self.service_sel = self
-                    .overlay_list
-                    .selected()
-                    .and_then(|i| services.get(i))
-                    .map(|s| s.name.clone());
-            }
             _ => {}
         }
     }
@@ -357,7 +254,6 @@ impl SystemScreen {
                 40,
             ),
             Overlay::Cleanup => ("CLEANUP", "⏎ clean up · Esc close", 72, 20),
-            Overlay::Services => ("AUDIO SERVICES", "↑↓ move · ⏎ restart · Esc close", 80, 14),
             Overlay::Mode(_) => ("DISPLAY MODE", "↑↓ move · ⏎ next · Esc back", 72, 16),
         };
         let inner = overlay_box(f, area, title, hint, w, h);
@@ -370,7 +266,6 @@ impl SystemScreen {
                 self.overlay_len = len;
             }
             Overlay::Cleanup => self.render_cleanup(f, inner),
-            Overlay::Services => self.render_services(f, inner, feeds),
             Overlay::Mode(step) => self.render_mode(f, inner, &step, feeds),
         }
     }
@@ -451,40 +346,6 @@ impl SystemScreen {
             },
         }
         f.render_widget(Paragraph::new(lines), inner);
-    }
-
-    fn render_services(&mut self, f: &mut Frame, inner: Rect, feeds: &Feeds) {
-        let Slot::Ready(list) = &feeds.audio_services else {
-            let line = slot_line(&feeds.audio_services).unwrap_or_default();
-            return f.render_widget(Paragraph::new(line), inner);
-        };
-        if list.is_empty() {
-            return f.render_widget(Paragraph::new(dim_line("No audio services found")), inner);
-        }
-        self.sync_service(list);
-        let rows: Vec<Row> = list
-            .iter()
-            .map(|svc| {
-                let c = if svc.status == "Running" {
-                    GREEN
-                } else {
-                    AMBER
-                };
-                Row::new(vec![
-                    Cell::from(s("●", c)),
-                    Cell::from(b(svc.name.clone(), FG)),
-                    Cell::from(s(svc.status.clone(), c)),
-                    Cell::from(s(svc.description.clone(), DIM)),
-                ])
-            })
-            .collect();
-        let widths = [
-            Constraint::Length(2),
-            Constraint::Length(24),
-            Constraint::Length(10),
-            Constraint::Fill(1),
-        ];
-        self.render_list(f, inner, rows, &widths, list.len());
     }
 
     fn render_mode(&mut self, f: &mut Frame, inner: Rect, step: &ModeStep, feeds: &Feeds) {

@@ -23,6 +23,7 @@ use super::event::Event;
 use super::feeds::Feeds;
 use super::palette::{Action, Entry, Palette, Target};
 use super::screen::{Placeholder, Screen};
+use super::screens::audio::AudioScreen;
 use super::screens::edid::EdidScreen;
 use super::screens::home::{HomePanel, HomeScreen};
 use super::screens::network::{NetPane, NetworkScreen};
@@ -156,6 +157,7 @@ pub struct App {
     network: NetworkScreen,
     scan: ScanScreen,
     system: SystemScreen,
+    audio: AudioScreen,
     edid: EdidScreen,
     /// The last draw was below [`MIN_SIZE`]: only the size warning is visible.
     too_small: bool,
@@ -196,6 +198,7 @@ impl App {
             network: NetworkScreen::default(),
             scan: ScanScreen::default(),
             system: SystemScreen::default(),
+            audio: AudioScreen::default(),
             edid: EdidScreen::default(),
             too_small: false,
             notice: None,
@@ -221,6 +224,9 @@ impl App {
         if self.tab == Tab::System && tab != Tab::System {
             self.system.leave();
         }
+        if self.tab == Tab::Audio && tab != Tab::Audio {
+            self.audio.leave();
+        }
         if self.tab == Tab::Edid && tab != Tab::Edid {
             self.edid.leave();
         }
@@ -235,8 +241,9 @@ impl App {
             Tab::Network => &self.network,
             Tab::Scan => &self.scan,
             Tab::System => &self.system,
+            Tab::Audio => &self.audio,
             Tab::Edid => &self.edid,
-            Tab::Audio | Tab::Video | Tab::Tools => &Placeholder,
+            Tab::Video | Tab::Tools => &Placeholder,
         }
     }
 
@@ -272,6 +279,12 @@ impl App {
     #[cfg(test)]
     pub(crate) fn system_mut(&mut self) -> &mut SystemScreen {
         &mut self.system
+    }
+
+    /// The Audio screen.
+    #[cfg(test)]
+    pub(crate) fn audio(&self) -> &AudioScreen {
+        &self.audio
     }
 
     /// The Scan screen.
@@ -343,6 +356,9 @@ impl App {
         }
         self.network.follow(&self.feeds);
         if let Some(n) = self.system.poll() {
+            self.notice = Some((n, Instant::now()));
+        }
+        if let Some(n) = self.audio.poll() {
             self.notice = Some((n, Instant::now()));
         }
         if let Some(n) = self.edid.poll() {
@@ -449,7 +465,8 @@ impl App {
             Tab::Home => goto = self.home.handle(k, &mut self.scan_state, &mut cx),
             Tab::Network => self.network.handle(k, &self.feeds, &mut cx),
             Tab::Scan => self.scan.handle(k, &mut self.scan_state, &mut cx),
-            Tab::System => self.system.handle(k, &self.feeds, &mut cx),
+            Tab::System => goto = self.system.handle(k, &self.feeds, &mut cx),
+            Tab::Audio => self.audio.handle(k, &self.feeds, &mut cx),
             Tab::Edid => self.edid.handle(k, &self.feeds, &mut cx),
             _ => {}
         }
@@ -458,7 +475,12 @@ impl App {
         } = cx;
         self.finish(effects, notice, fx);
         if let Some(tab) = goto {
+            // System's `a` opens the audio services; Home's Audio panel the outputs.
+            let from = self.tab;
             self.set_tab(tab);
+            if tab == Tab::Audio {
+                self.audio.open(from == Tab::System);
+            }
             // Home's Traffic and Latency panels open their pane.
             if tab == Tab::Network {
                 self.network.open(match self.home.focus {
@@ -623,6 +645,19 @@ impl App {
                 } = cx;
                 self.finish(effects, notice, fx);
             }
+            Tab::Audio => {
+                let mut cx = Cx {
+                    runner: &self.runner,
+                    admin: self.admin,
+                    effects: Vec::new(),
+                    notice: None,
+                };
+                self.audio.on_mouse(m, &self.feeds, &mut cx);
+                let Cx {
+                    effects, notice, ..
+                } = cx;
+                self.finish(effects, notice, fx);
+            }
             Tab::Edid => self.edid.on_mouse(m, &self.feeds),
             _ => {}
         }
@@ -656,6 +691,7 @@ impl App {
                     .render(f, body, &mut self.scan_state, &self.feeds, self.marker);
             }
             Tab::System => self.system.render(f, body, &self.feeds, self.marker),
+            Tab::Audio => self.audio.render(f, body, &self.feeds),
             Tab::Edid => self.edid.render(f, body, &self.feeds),
             _ => chrome::render_placeholder(f, body, self.tab),
         }
@@ -786,10 +822,10 @@ mod tests {
     #[test]
     fn placeholder_shows_cli_hint() {
         let mut a = app();
-        a.handle(key('5'));
-        assert_eq!(a.tab(), Tab::Audio);
+        a.handle(key('6'));
+        assert_eq!(a.tab(), Tab::Video);
         let s = draw(&mut a, 170, 48);
-        assert!(s.contains("avlt sys audio"), "{s}");
+        assert!(s.contains("avlt ndi --help"), "{s}");
         assert!(s.contains("Coming soon in the terminal UI."), "{s}");
     }
 
@@ -841,6 +877,13 @@ mod tests {
         a.handle(code(KeyCode::Enter));
         println!("{}", draw(&mut a, 100, 30));
         a.handle(code(KeyCode::Esc));
+        a.handle(code(KeyCode::Esc));
+        // Audio: from System's `a` (services focused), wide and narrow, then the dialog.
+        a.handle(key('a'));
+        println!("{}", draw(&mut a, 170, 48));
+        println!("{}", draw(&mut a, 100, 30));
+        a.handle(code(KeyCode::Enter));
+        println!("{}", draw(&mut a, 100, 30));
         a.handle(code(KeyCode::Esc));
         // EDID: the mockup's NovaStar, narrow, the compare box and the open field.
         a.go_to(Target::Display(3), &mut Vec::new());
@@ -1507,7 +1550,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
     #[test]
     fn placeholders_have_no_keys() {
         let mut a = app();
-        a.handle(key('5'));
+        a.handle(key('6'));
         assert!(a.screen().screen_keys().is_empty());
         a.handle(key('?'));
         let s = draw(&mut a, 170, 48);

@@ -496,76 +496,6 @@ fn cleanup_analysis_unsupported() {
 }
 
 #[test]
-fn restart_service_needs_admin() {
-    let r = runner();
-    let (mut scr, feeds) = sample_screen();
-    press(&mut scr, &feeds, &r, &[ch('a')]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(
-        s.contains("AUDIO SERVICES") && s.contains("Audiosrv"),
-        "{s}"
-    );
-    press(&mut scr, &feeds, &r, &[key(KeyCode::Enter)]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(s.contains("Relaunch as administrator"), "{s}");
-    let (fx, _) = press(&mut scr, &feeds, &r, &[ch('y')]);
-    assert_eq!(fx, vec![Effect::RelaunchAdmin]);
-    assert!(!scr.busy());
-    // As administrator: "Restart …?", Cancel by default.
-    let (mut scr, feeds) = sample_screen();
-    press_as(
-        &mut scr,
-        &feeds,
-        &r,
-        true,
-        &[ch('a'), key(KeyCode::Down), key(KeyCode::Enter)],
-    );
-    let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(s.contains("Restart Audio Endpoint Builder?"), "{s}");
-    assert!(s.contains("Service AudioEndpointBuilder"), "{s}");
-    assert!(s.contains("Audio stops for a moment."), "{s}");
-    let (fx, _) = press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Enter)]);
-    assert!(fx.is_empty());
-    assert!(!scr.busy());
-}
-
-#[test]
-fn restart_dialog_names_the_service_and_warns_for_dante() {
-    let r = runner();
-    let (mut scr, mut feeds) = sample_screen();
-    press_as(&mut scr, &feeds, &r, true, &[ch('a'), key(KeyCode::End)]);
-    draw(&mut scr, &feeds, 170, 48);
-    press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Enter)]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(s.contains("Restart Dante Virtual Soundcard?"), "{s}");
-    assert!(s.contains("Dante network audio drops"), "{s}");
-    assert!(
-        s.contains("Dante Virtual Soundcard may lose clocking"),
-        "{s}"
-    );
-    assert!(!s.contains("Audio stops for a moment."), "{s}");
-    press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Esc)]);
-
-    // The list is read again with another order: Enter still means the service that
-    // was selected, found by name.
-    press_as(
-        &mut scr,
-        &feeds,
-        &r,
-        true,
-        &[key(KeyCode::Home), key(KeyCode::Down)],
-    );
-    if let Slot::Ready(list) = &mut feeds.audio_services {
-        list.reverse();
-    }
-    press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Enter)]);
-    assert_eq!(
-        scr.confirm.as_ref().map(|c| c.action.clone()),
-        Some(SysAction::RestartService("AudioEndpointBuilder".into()))
-    );
-}
-
-#[test]
 fn k_needs_the_process_drawn_selected() {
     let r = runner();
     // No sample yet, a frame, then the first sample arrives together with `k`: row 0
@@ -827,37 +757,23 @@ fn mouse_at(kind: MouseEventKind, (column, row): (u16, u16)) -> MouseEvent {
 }
 
 #[test]
-fn services_click_and_wheel_pick_the_service() {
+fn a_goes_to_audio() {
     let r = runner();
+    let (mut scr, feeds) = sample_screen();
     let mut cx = Cx {
         runner: &r,
-        admin: true,
+        admin: false,
         effects: Vec::new(),
         notice: None,
     };
-    let click = MouseEventKind::Down(MouseButton::Left);
-    // A click on DanteVSC, a frame, Enter: the dialog names DanteVSC.
-    let (mut scr, feeds) = sample_screen();
-    press_as(&mut scr, &feeds, &r, true, &[ch('a')]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    scr.on_mouse(mouse_at(click, at_text(&s, "DanteVSC")), &feeds, &mut cx);
-    draw(&mut scr, &feeds, 170, 48);
-    press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Enter)]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(s.contains("Restart Dante Virtual Soundcard?"), "{s}");
-    // The wheel moves it too (from the first row down to the last).
-    let (mut scr, feeds) = sample_screen();
-    press_as(&mut scr, &feeds, &r, true, &[ch('a')]);
-    let s = draw(&mut scr, &feeds, 170, 48);
-    let on = at_text(&s, "Audiosrv");
-    scr.on_mouse(mouse_at(MouseEventKind::ScrollDown, on), &feeds, &mut cx);
-    draw(&mut scr, &feeds, 170, 48);
-    press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Enter)]);
     assert_eq!(
-        scr.confirm.as_ref().map(|c| c.action.clone()),
-        Some(SysAction::RestartService("DanteVSC".into()))
+        scr.handle(ch('a'), &feeds, &mut cx),
+        Some(crate::tui::app::Tab::Audio)
     );
-    assert!(cx.effects.is_empty() && !scr.busy());
+    assert!(!scr.text_focus());
+    // In the filter field `a` is text.
+    scr.handle(ch('/'), &feeds, &mut cx);
+    assert_eq!(scr.handle(ch('a'), &feeds, &mut cx), None);
 }
 
 #[test]

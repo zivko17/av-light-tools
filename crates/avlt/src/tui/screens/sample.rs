@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use avlt_core::edid::check::check;
 use avlt_core::net::model::{Adapter, AdapterKind, Ipv4Cidr, ScanHost, SpeedSample};
 use avlt_core::sys::model::{
-    AudioDevice, AudioFlow, AudioReport, CpuInfo, Display, DisplayMode, GpuInfo, OsInfo,
-    ProcessInfo, RamInfo, ServiceStatus, SystemInfo, Telemetry, TopSample, UsbDevice, Volume,
+    AudioDevice, AudioFlow, AudioFormat, AudioReport, CpuInfo, Display, DisplayMode, GpuInfo,
+    OsInfo, ProcessInfo, RamInfo, ServiceStatus, SystemInfo, Telemetry, TopSample, UsbDevice,
+    Volume,
 };
 use avlt_core::sys::process::is_protected_process;
 use avlt_platform::edid_source::ResolvedEdid;
@@ -244,21 +245,47 @@ pub fn feeds() -> Feeds {
         total_memory_bytes: gb * 32,
         processes: processes(),
     });
-    let dev = |name: &str, flow, default| AudioDevice {
-        name: name.into(),
-        flow,
-        default,
-        id: String::new(),
-        format: None,
-        volume_pct: None,
-        muted: None,
-    };
+    let dev =
+        |name: &str, flow, default, format: Option<(u32, u16, u16)>, vol, muted| AudioDevice {
+            name: name.into(),
+            flow,
+            default,
+            id: String::new(),
+            format: format.map(|(sample_rate_hz, bits, channels)| AudioFormat {
+                sample_rate_hz,
+                bits,
+                channels,
+            }),
+            volume_pct: vol,
+            muted,
+        };
     f.audio = Slot::Ready(AudioReport {
         playback: vec![
-            dev("Focusrite USB (2-3)", AudioFlow::Playback, true),
-            dev("NVIDIA HDMI Audio", AudioFlow::Playback, false),
+            dev(
+                "Focusrite USB (2-3)",
+                AudioFlow::Playback,
+                true,
+                Some((48_000, 24, 2)),
+                Some(72.0),
+                Some(false),
+            ),
+            dev(
+                "NVIDIA HDMI Audio",
+                AudioFlow::Playback,
+                false,
+                Some((44_100, 16, 2)),
+                Some(100.0),
+                Some(true),
+            ),
         ],
-        recording: vec![dev("Dante Virtual Soundcard", AudioFlow::Recording, true)],
+        recording: vec![dev(
+            "Dante Virtual Soundcard",
+            AudioFlow::Recording,
+            true,
+            Some((48_000, 24, 64)),
+            None,
+            None,
+        )],
         default_volume_pct: Some(72.0),
         default_muted: Some(false),
     });

@@ -1,7 +1,7 @@
 //! Tab 4: per-core CPU, the CPU graph, memory and GPU, disks and USB, and the process
 //! table. `k` closes the selected process (never a protected one, always after a
-//! confirmation); `i` opens the reports, `x` the cleanup, `a` the audio services and `m`
-//! the display mode, each over the screen.
+//! confirmation); `i` opens the reports, `x` the cleanup and `m` the display mode, each
+//! over the screen; `a` goes to the Audio tab with its services focused.
 //!
 //! Safety of `k`: the dialog carries the PID that was highlighted on screen when `k` was
 //! pressed; on confirm the process must still be in the table under the same name and
@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use avlt_core::sys::format::{Level, freed_text};
 use avlt_core::sys::model::{
-    BatteryInfo, CleanupAnalysis, CleanupReport, DisplayMode, ModeChange, ProcessInfo,
-    ServiceStatus, SystemInfo, UsbDevice, Volume,
+    BatteryInfo, CleanupAnalysis, CleanupReport, DisplayMode, ModeChange, ProcessInfo, SystemInfo,
+    UsbDevice, Volume,
 };
 use avlt_core::{Error, Result};
 use avlt_platform::sys as psys;
@@ -33,7 +33,7 @@ pub use procs::{KillRequest, ProcSort, kill_request};
 use reports::{ReportLine, report_lines};
 
 use crate::jobs::{Job, Msg, Runner, Status, Task};
-use crate::tui::app::{Cx, Effect, Notice};
+use crate::tui::app::{Cx, Notice, Tab};
 use crate::tui::feeds::{Feeds, Slot, error_text};
 use crate::tui::palette::{Action, Entry, Target};
 use crate::tui::screen::Screen;
@@ -106,15 +106,12 @@ pub enum SysAction {
         name: String,
     },
     Cleanup,
-    RestartService(String),
     SetMode {
         device_name: String,
         /// `Display 1 · DELL U2723QE`, for the result.
         label: String,
         mode: DisplayMode,
     },
-    /// Start avlt again as administrator (the action needs it).
-    RelaunchAdmin,
 }
 
 /// The Process table's state, the overlays and the jobs of the System tab.
@@ -136,10 +133,8 @@ pub struct SystemScreen {
     table_body: Rect,
     overlay: Option<Overlay>,
     confirm: Option<Confirm<SysAction>>,
-    /// The selection in the services and display-mode overlays.
+    /// The selection in the display-mode overlay.
     overlay_list: ListState,
-    /// The selected audio service, by name (the list is read again every few seconds).
-    service_sel: Option<String>,
     /// Where the overlay's list rows were drawn, for clicks, and how many there are.
     overlay_body: Rect,
     overlay_len: usize,
@@ -149,7 +144,6 @@ pub struct SystemScreen {
     analysis: Task<CleanupAnalysis>,
     cleanup: Task<CleanupReport>,
     cleanup_started: Option<Instant>,
-    restart: Task<ServiceStatus>,
     mode_change: Task<ModeChange>,
     mode_label: String,
     reports: reports::Reports,
@@ -202,10 +196,7 @@ impl Screen for SystemScreen {
 
     /// A change to the system is running.
     fn busy(&self) -> bool {
-        self.kill.is_running()
-            || self.cleanup.is_running()
-            || self.restart.is_running()
-            || self.mode_change.is_running()
+        self.kill.is_running() || self.cleanup.is_running() || self.mode_change.is_running()
     }
 }
 
@@ -359,15 +350,6 @@ impl SystemScreen {
                 Err(e) => notice(format!("Cleanup failed: {e}"), Some(Level::Bad)),
             });
         }
-        if let Some(r) = finished(&mut self.restart) {
-            out = Some(match r {
-                Ok(s) => notice(
-                    format!("{} restarted: {}", s.name, s.status),
-                    Some(Level::Good),
-                ),
-                Err(e) => notice(format!("Cannot restart the service: {e}"), Some(Level::Bad)),
-            });
-        }
         if let Some(r) = finished(&mut self.mode_change) {
             out = Some(match r {
                 Ok(c) if c.restart_required => notice(
@@ -441,7 +423,8 @@ impl SystemScreen {
         }
     }
 
-    pub fn handle(&mut self, key: KeyEvent, feeds: &Feeds, cx: &mut Cx) {
+    /// Applies a key; returns the tab to open (`a`: Audio, with its services focused).
+    pub fn handle(&mut self, key: KeyEvent, feeds: &Feeds, cx: &mut Cx) -> Option<Tab> {
         if let Some(dialog) = &mut self.confirm {
             if let Some(answer) = dialog.handle(key) {
                 self.confirm = None;
@@ -449,10 +432,11 @@ impl SystemScreen {
                     self.run_action(action, feeds, cx);
                 }
             }
-            return;
+            return None;
         }
         if self.overlay.is_some() {
-            return self.overlay_key(key, feeds, cx);
+            self.overlay_key(key, feeds, cx);
+            return None;
         }
         let visible = self.sync(feeds);
         if self.filtering {
@@ -465,7 +449,7 @@ impl SystemScreen {
                 InputOutcome::Changed | InputOutcome::Ignored => {}
             }
             self.sync(feeds);
-            return;
+            return None;
         }
         let len = visible.len();
         let page = usize::from(self.table_body.height).max(1);
@@ -484,13 +468,16 @@ impl SystemScreen {
             KeyCode::PageDown => self.list.select_page(len, page, true),
             KeyCode::Home => self.list.select_home(len),
             KeyCode::End => self.list.select_end(len),
-            KeyCode::Char('k') => return self.request_kill(feeds, cx),
+            KeyCode::Char('k') => {
+                self.request_kill(feeds, cx);
+                return None;
+            }
             KeyCode::Char('o') => self.sort = self.sort.next(),
             KeyCode::Char('/') => self.filtering = true,
             KeyCode::Esc if !self.filter.value().is_empty() => self.filter.clear(),
             KeyCode::Char('i') => self.overlay = Some(Overlay::Reports),
             KeyCode::Char('x') => self.open_cleanup(cx.runner),
-            KeyCode::Char('a') => self.open_overlay(Overlay::Services),
+            KeyCode::Char('a') => return Some(Tab::Audio),
             KeyCode::Char('m') => self.open_overlay(Overlay::Mode(overlays::ModeStep::Display)),
             _ => {}
         }
@@ -499,6 +486,7 @@ impl SystemScreen {
             self.selected = self.pid_at_row(procs(feeds), &visible);
         }
         self.sync(feeds);
+        None
     }
 
     /// `k`: asks before closing the process highlighted on screen; protected ones only
@@ -559,7 +547,6 @@ impl SystemScreen {
         self.overlay = Some(overlay);
         self.overlay_list = ListState::default();
         self.overlay_list.select(Some(0));
-        self.service_sel = None;
     }
 
     /// `x`: the cleanup overlay, analyzing what would be freed (unless a cleanup runs).
@@ -592,14 +579,6 @@ impl SystemScreen {
                     psys::cleanup_cancellable(tx.cancel_flag())
                 }));
             }
-            SysAction::RestartService(name) => {
-                if self.restart.is_running() {
-                    return;
-                }
-                self.overlay = None;
-                self.restart
-                    .start(run(cx.runner, move |_| psys::restart_service(&name)));
-            }
             SysAction::SetMode {
                 device_name,
                 label,
@@ -616,7 +595,6 @@ impl SystemScreen {
                     psys::set_mode(&device_name, mode, false)
                 }));
             }
-            SysAction::RelaunchAdmin => cx.effects.push(Effect::RelaunchAdmin),
         }
     }
 
@@ -667,7 +645,7 @@ impl SystemScreen {
             return;
         }
         if self.overlay.is_some() {
-            return self.overlay_mouse(m, feeds);
+            return self.overlay_mouse(m);
         }
         let visible = self.sync(feeds);
         let len = visible.len();
