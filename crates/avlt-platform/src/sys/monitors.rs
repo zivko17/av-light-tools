@@ -3,7 +3,7 @@
 //! Modes are changed with `ChangeDisplaySettingsExW` (no nircmd): first with `CDS_TEST`,
 //! and only if the driver accepts it, for real.
 
-use avlt_core::sys::model::{Display, DisplayMode, ModeChange, MonitorsReport};
+use avlt_core::sys::model::{Connector, Display, DisplayMode, ModeChange, MonitorsReport};
 
 use crate::Result;
 
@@ -42,6 +42,22 @@ fn unique_model(id: &str, models: &[(String, String)]) -> Option<String> {
     found.next().is_none().then(|| first.1.clone())
 }
 
+/// Text of a NUL-terminated UTF-16 buffer.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn wide_text(buf: &[u16]) -> String {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+/// The connector paired with GDI device `device` (case-insensitive).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn connector_for(device: &str, pairs: &[(String, Connector)]) -> Option<Connector> {
+    pairs
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(device))
+        .map(|&(_, c)| c)
+}
+
 /// Text of a `DISP_CHANGE_*` result.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn disp_change_text(code: i32) -> &'static str {
@@ -63,13 +79,19 @@ fn disp_change_text(code: i32) -> &'static str {
 mod imp {
     use std::collections::HashMap;
 
-    use avlt_core::sys::display::{SourceMode, best_source_mode};
+    use avlt_core::sys::display::{SourceMode, best_source_mode, connector_from_output_technology};
     use avlt_core::sys::format::wmi_chars;
     use avlt_core::sys::model::{
-        Display, DisplayMode, ModeChange, MonitorsReport, PhysicalMonitor, Screen,
+        Connector, Display, DisplayMode, ModeChange, MonitorsReport, PhysicalMonitor, Screen,
     };
     use serde::Deserialize;
-    use windows::Win32::Foundation::{LPARAM, RECT};
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+        DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+        DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+        QueryDisplayConfig,
+    };
+    use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, LPARAM, RECT};
     use windows::Win32::Graphics::Gdi::{
         CDS_TEST, CDS_TYPE, CDS_UPDATEREGISTRY, ChangeDisplaySettingsExW, DEVMODEW,
         DISP_CHANGE_RESTART, DISP_CHANGE_SUCCESSFUL, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP,
@@ -81,15 +103,14 @@ mod imp {
     };
     use windows::core::{BOOL, HSTRING, PCWSTR};
 
-    use super::{disp_change_text, pnp_id, unique_model};
+    use super::{connector_for, disp_change_text, pnp_id, unique_model, wide_text};
     use crate::wmi::{connect, query};
     use crate::{Error, Result};
 
     const MONITORINFOF_PRIMARY: u32 = 1;
 
     fn wide_str(buf: &[u16]) -> String {
-        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        String::from_utf16_lossy(&buf[..end])
+        wide_text(buf)
     }
 
     fn devmode() -> DEVMODEW {
@@ -313,8 +334,75 @@ mod imp {
         .collect()
     }
 
+    /// Active display paths; empty on any failure.
+    fn active_paths() -> Vec<DISPLAYCONFIG_PATH_INFO> {
+        // The sizes can change between the two calls: retry a few times.
+        for _ in 0..4 {
+            let (mut n_paths, mut n_modes) = (0u32, 0u32);
+            // SAFETY: both out-pointers are valid u32s for the call.
+            let rc = unsafe {
+                GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes)
+            };
+            if rc != ERROR_SUCCESS {
+                return Vec::new();
+            }
+            let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n_paths as usize];
+            let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); n_modes as usize];
+            // SAFETY: the vectors hold exactly `n_paths` / `n_modes` elements, whose
+            // counts are passed (and updated) through the pointers; the topology
+            // pointer is optional and null for QDC_ONLY_ACTIVE_PATHS.
+            let rc = unsafe {
+                QueryDisplayConfig(
+                    QDC_ONLY_ACTIVE_PATHS,
+                    &mut n_paths,
+                    paths.as_mut_ptr(),
+                    &mut n_modes,
+                    modes.as_mut_ptr(),
+                    None,
+                )
+            };
+            if rc == ERROR_SUCCESS {
+                paths.truncate(n_paths as usize);
+                return paths;
+            }
+            if rc != ERROR_INSUFFICIENT_BUFFER {
+                break;
+            }
+        }
+        Vec::new()
+    }
+
+    /// `(GDI device name, connector)` of every active display path. Empty on any failure.
+    fn connectors() -> Vec<(String, Connector)> {
+        active_paths()
+            .iter()
+            .filter_map(|path| {
+                let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                    header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                        r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                        size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                        adapterId: path.sourceInfo.adapterId,
+                        id: path.sourceInfo.id,
+                    },
+                    ..Default::default()
+                };
+                // SAFETY: `source` is a DISPLAYCONFIG_SOURCE_DEVICE_NAME whose header
+                // carries its type and size, as the API requires.
+                let rc = unsafe { DisplayConfigGetDeviceInfo(&mut source.header) };
+                if rc != 0 {
+                    return None;
+                }
+                Some((
+                    wide_text(&source.viewGdiDeviceName),
+                    connector_from_output_technology(path.targetInfo.outputTechnology.0),
+                ))
+            })
+            .collect()
+    }
+
     pub fn displays() -> Result<Vec<Display>> {
         let models = wmi_models();
+        let connectors = connectors();
         let mut list = Vec::new();
         let mut index = 0u32;
         for i in 0u32.. {
@@ -349,6 +437,7 @@ mod imp {
                     == DISPLAY_DEVICE_PRIMARY_DEVICE,
                 current: current.as_ref().map(mode_of),
                 modes,
+                connector: connector_for(&device_name, &connectors),
                 device_name,
             });
         }
@@ -454,6 +543,24 @@ mod tests {
         );
         assert_eq!(unique_model("AUS24A1", &models), None);
         assert_eq!(unique_model("XXX0000", &models), None);
+    }
+
+    #[test]
+    fn gdi_name_matching() {
+        let mut buf: Vec<u16> = r"\\.\DISPLAY2".encode_utf16().collect();
+        buf.extend([0, 0x41, 0x42]); // garbage after the NUL
+        assert_eq!(wide_text(&buf), r"\\.\DISPLAY2");
+        let unterminated: Vec<u16> = "AB".encode_utf16().collect();
+        assert_eq!(wide_text(&unterminated), "AB");
+        let pairs = [
+            (r"\\.\DISPLAY1".to_string(), Connector::Hdmi),
+            (r"\\.\DISPLAY2".to_string(), Connector::DisplayPort),
+        ];
+        assert_eq!(
+            connector_for(r"\\.\display2", &pairs),
+            Some(Connector::DisplayPort)
+        );
+        assert_eq!(connector_for(r"\\.\DISPLAY3", &pairs), None);
     }
 
     #[test]

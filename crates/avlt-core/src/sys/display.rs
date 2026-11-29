@@ -2,7 +2,7 @@
 //! MonitorsArrange.ps1).
 
 use crate::error::{Error, Result};
-use crate::sys::model::DisplayMode;
+use crate::sys::model::{Connector, DisplayMode};
 
 /// One entry of `WmiMonitorListedSupportedSourceModes.MonitorSourceModes`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,9 +108,52 @@ pub fn pick_mode(
     })
 }
 
+/// Connector of a `DISPLAYCONFIG_VIDEO_OUTPUT_TECHNOLOGY` value (passed as `i32`).
+pub fn connector_from_output_technology(v: i32) -> Connector {
+    match v {
+        5 => Connector::Hdmi,
+        10 | 11 => Connector::DisplayPort,
+        4 => Connector::Dvi,
+        0 => Connector::Vga,
+        i32::MIN => Connector::Internal, // 0x8000_0000 as a signed value
+        13 | 16 => Connector::Usb,
+        _ => Connector::Other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connector_mapping() {
+        use Connector::*;
+        for (v, c) in [
+            (5, Hdmi),
+            (10, DisplayPort),
+            (11, DisplayPort),
+            (4, Dvi),
+            (0, Vga),
+            (0x8000_0000u32 as i32, Internal),
+            (13, Usb),
+            (16, Usb),
+            (99, Other),
+            (-1, Other),
+        ] {
+            assert_eq!(connector_from_output_technology(v), c, "{v}");
+        }
+        assert_eq!(Hdmi.label(), "HDMI");
+        assert_eq!(DisplayPort.label(), "DP");
+        assert_eq!(Dvi.label(), "DVI");
+        assert_eq!(Vga.label(), "VGA");
+        assert_eq!(Internal.label(), "Internal");
+        assert_eq!(Usb.label(), "USB");
+        assert_eq!(Other.label(), "Other");
+        assert_eq!(
+            serde_json::to_string(&DisplayPort).unwrap(),
+            "\"displayport\""
+        );
+    }
 
     fn m(width: u32, height: u32, refresh_hz: u32) -> DisplayMode {
         DisplayMode {

@@ -234,6 +234,33 @@ pub struct DisplayMode {
     pub refresh_hz: u32,
 }
 
+/// Physical connector of a display output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Connector {
+    Hdmi,
+    DisplayPort,
+    Dvi,
+    Vga,
+    Internal,
+    Usb,
+    Other,
+}
+
+impl Connector {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hdmi => "HDMI",
+            Self::DisplayPort => "DP",
+            Self::Dvi => "DVI",
+            Self::Vga => "VGA",
+            Self::Internal => "Internal",
+            Self::Usb => "USB",
+            Self::Other => "Other",
+        }
+    }
+}
+
 /// A display adapter output that `sys monitors-arrange` can change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Display {
@@ -247,6 +274,9 @@ pub struct Display {
     pub current: Option<DisplayMode>,
     /// Modes the driver offers at the current colour depth.
     pub modes: Vec<DisplayMode>,
+    /// Connector type, when Windows reports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connector: Option<Connector>,
 }
 
 /// `sys monitors-arrange` result.

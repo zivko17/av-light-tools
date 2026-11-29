@@ -284,6 +284,7 @@ pub fn feeds() -> Feeds {
         primary,
         current: Some(m),
         modes: modes(),
+        connector: None,
     };
     f.displays = Slot::Ready(vec![
         display(1, "DELL U2723QE", true, mode(3840, 2160, 60)),
