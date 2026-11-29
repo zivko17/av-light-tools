@@ -571,3 +571,64 @@ pub fn scan_state() -> ScanState {
     s.finished = Some(now);
     s
 }
+
+/// The Network tab's adapters: the default (`Ethernet 2`), a Dante NIC and Wi-Fi.
+pub fn network_adapters() -> Vec<Adapter> {
+    let dante = Adapter {
+        name: "Dante Primary".into(),
+        description: "Intel I210 Gigabit".into(),
+        index: 12,
+        mac: Some("00-1D-C1-0A-44-17".into()),
+        ipv4: vec![Ipv4Cidr {
+            address: ip(169, 254, 44, 23),
+            prefix: 16,
+        }],
+        gateways: Vec::new(),
+        dns: Vec::new(),
+        dhcp: true,
+        metric: 35,
+        ..adapter()
+    };
+    let wifi = Adapter {
+        name: "Wi-Fi".into(),
+        description: "Intel Wi-Fi 6E AX211".into(),
+        index: 18,
+        kind: AdapterKind::Wifi,
+        mac: Some("3C-21-9C-5E-01-B2".into()),
+        ipv4: vec![Ipv4Cidr {
+            address: ip(10, 0, 0, 57),
+            prefix: 24,
+        }],
+        gateways: vec![ip(10, 0, 0, 1)],
+        dns: vec![IpAddr::V4(ip(10, 0, 0, 1))],
+        dhcp: true,
+        link_speed_bps: Some(286_000_000),
+        metric: 50,
+        ..adapter()
+    };
+    vec![adapter(), dante, wifi]
+}
+
+/// Established TCP connections of a show PC.
+pub fn connections() -> Vec<avlt_core::net::model::Connection> {
+    let local = IpAddr::V4(ip(192, 168, 1, 42));
+    let c = |process: &str, pid, local_port, remote: [u8; 4], remote_port| {
+        avlt_core::net::model::Connection {
+            process: process.into(),
+            pid,
+            local_addr: local,
+            local_port,
+            remote_addr: IpAddr::from(remote),
+            remote_port,
+        }
+    };
+    vec![
+        c("chrome", 10988, 51234, [142, 250, 184, 14], 443),
+        c("Dante Controller", 3120, 4440, [192, 168, 1, 60], 4440),
+        c("Companion", 5512, 52011, [192, 168, 1, 71], 9999),
+        c("QLab", 6604, 53100, [192, 168, 1, 20], 53000),
+        c("svchost", 1180, 49702, [20, 42, 73, 29], 443),
+        c("Teams", 8820, 50110, [52, 113, 194, 132], 443),
+        c("NDI Studio Monitor", 4242, 5961, [192, 168, 1, 80], 5960),
+    ]
+}

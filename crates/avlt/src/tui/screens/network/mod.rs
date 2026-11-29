@@ -1,0 +1,571 @@
+//! Tab 2: the active adapters on the left (the default-route one marked ●) and, in
+//! sub-tabs, what `avlt net` does: Info, Traffic, Ping, Ports, Who is on, Connections,
+//! Speed test and IP config.
+//!
+//! Jobs, all on the runner:
+//! - the adapter list (`active_adapters`) when the tab shows, every [`ADAPTERS_EVERY`]
+//!   while it is visible and after `r`; the selection follows the adapter's name;
+//! - Traffic reuses the shared feed for the default adapter and runs a meter of its own
+//!   for any other, only while the pane shows that adapter;
+//! - Ping rounds run once per second while the Ping pane is visible and not paused;
+//! - Connections are read when the pane first shows and after `r`.
+//!
+//! Adding a pane (Ports, Who is on, Speed test, IP config): a module with its state as a
+//! field here, and an arm in [`NetworkScreen::pane_key`], [`NetworkScreen::pane_text_focus`],
+//! [`NetworkScreen::render_pane`] and [`Screen::screen_keys`]; jobs start in
+//! [`NetworkScreen::on_tick`], are drained in [`NetworkScreen::poll`] and stop in
+//! [`NetworkScreen::stop_hidden`]. A pane with a [`crate::tui::widgets::Form`] reports
+//! `editing && form.text_focus()` and takes keys before the sub-tabs.
+
+mod connections;
+mod info;
+mod ping;
+mod traffic;
+
+use std::time::{Duration, Instant};
+
+use avlt_core::net::format::format_link_speed;
+use avlt_core::net::model::{Adapter, AdapterKind};
+use avlt_platform::net as pnet;
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::symbols::Marker;
+use ratatui::text::Line;
+use ratatui::widgets::Paragraph;
+
+use super::system::{finished, run};
+use super::{b, dim_line, focused, s, slot_line};
+use crate::jobs::{Runner, Task};
+use crate::tui::app::{Cx, Effect, Notice};
+use crate::tui::feeds::{Feeds, Slot};
+use crate::tui::screen::Screen;
+use crate::tui::theme::{CYAN, DIM, FG, FULL_COLS, RED, SEL};
+use crate::tui::widgets::{ListState, SubTabs, panel};
+
+/// How often the adapter list is read again while the tab is visible.
+const ADAPTERS_EVERY: Duration = Duration::from_secs(5);
+/// Rows one adapter takes in the list (three lines and a gap).
+const ITEM_H: u16 = 4;
+/// Rows the mouse wheel moves.
+const WHEEL_ROWS: isize = 3;
+
+/// The sub-tabs, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NetPane {
+    Info,
+    Traffic,
+    Ping,
+    Ports,
+    WhoIsOn,
+    Connections,
+    Speedtest,
+    IpConfig,
+}
+
+impl NetPane {
+    pub const ALL: [NetPane; 8] = [
+        NetPane::Info,
+        NetPane::Traffic,
+        NetPane::Ping,
+        NetPane::Ports,
+        NetPane::WhoIsOn,
+        NetPane::Connections,
+        NetPane::Speedtest,
+        NetPane::IpConfig,
+    ];
+
+    /// The sub-tab titles, in [`NetPane::ALL`] order.
+    const TITLES: [&'static str; 8] = [
+        "Info",
+        "Traffic",
+        "Ping",
+        "Ports",
+        "Who is on",
+        "Connections",
+        "Speed test",
+        "IP config",
+    ];
+
+    fn index(self) -> usize {
+        NetPane::ALL.iter().position(|&p| p == self).unwrap_or(0)
+    }
+
+    fn from_index(i: usize) -> NetPane {
+        NetPane::ALL.get(i).copied().unwrap_or(NetPane::Info)
+    }
+
+    /// The pane works on the selected adapter, so `↑↓` move in the adapter list.
+    fn uses_adapter(self) -> bool {
+        matches!(self, NetPane::Info | NetPane::Traffic | NetPane::IpConfig)
+    }
+
+    /// What covers a pane that is not built yet.
+    fn cli_hint(self) -> &'static str {
+        match self {
+            NetPane::Ports => "avlt net portcheck <host> <port> · avlt net portscan <host>",
+            NetPane::WhoIsOn => "avlt net whoison <ip>",
+            NetPane::Speedtest => "avlt net speedtest",
+            NetPane::IpConfig => "avlt net setip · avlt net flushdns · avlt net reset-nic",
+            _ => "avlt net --help",
+        }
+    }
+}
+
+/// The Network tab's state and jobs.
+pub struct NetworkScreen {
+    sub: SubTabs,
+    adapters: Slot<Vec<Adapter>>,
+    adapters_task: Task<Vec<Adapter>>,
+    /// When the list is read again; `None`: at the next tick.
+    adapters_due: Option<Instant>,
+    list: ListState,
+    /// The selected adapter, by name (the list is read again every few seconds).
+    selected: Option<String>,
+    /// The feeds' default adapter (marked ●, selected first).
+    default_name: Option<String>,
+    /// Where the adapter list was drawn, for the mouse.
+    list_body: Rect,
+    traffic: traffic::TrafficPane,
+    ping: ping::PingPane,
+    conns: connections::ConnPane,
+}
+
+impl Default for NetworkScreen {
+    fn default() -> Self {
+        NetworkScreen {
+            sub: SubTabs::new(&NetPane::TITLES),
+            adapters: Slot::Loading,
+            adapters_task: Task::default(),
+            adapters_due: None,
+            list: ListState::default(),
+            selected: None,
+            default_name: None,
+            list_body: Rect::default(),
+            traffic: traffic::TrafficPane::default(),
+            ping: ping::PingPane::default(),
+            conns: connections::ConnPane::default(),
+        }
+    }
+}
+
+const INFO_KEYS: &[(&str, &str)] = &[("←→", "pane"), ("↑↓", "adapter"), ("c", "copy IP")];
+const TRAFFIC_KEYS: &[(&str, &str)] = &[("←→", "pane"), ("↑↓", "adapter")];
+const PING_KEYS: &[(&str, &str)] = &[
+    ("←→", "pane"),
+    ("↑↓", "move"),
+    ("a", "targets"),
+    ("d", "remove"),
+    ("Space", "pause"),
+];
+const CONN_KEYS: &[(&str, &str)] = &[
+    ("←→", "pane"),
+    ("↑↓", "move"),
+    ("o", "sort"),
+    ("/", "filter"),
+];
+const OTHER_KEYS: &[(&str, &str)] = &[("←→", "pane"), ("↑↓", "adapter")];
+
+impl Screen for NetworkScreen {
+    fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
+        match self.pane() {
+            NetPane::Info => INFO_KEYS,
+            NetPane::Traffic => TRAFFIC_KEYS,
+            NetPane::Ping => PING_KEYS,
+            NetPane::Connections => CONN_KEYS,
+            NetPane::Ports | NetPane::WhoIsOn | NetPane::Speedtest | NetPane::IpConfig => {
+                OTHER_KEYS
+            }
+        }
+    }
+
+    fn text_focus(&self) -> bool {
+        self.pane_text_focus()
+    }
+}
+
+impl NetworkScreen {
+    /// The visible sub-tab.
+    pub fn pane(&self) -> NetPane {
+        NetPane::from_index(self.sub.selected)
+    }
+
+    /// Shows `pane` (the palette, Home's panels). Jobs of the pane left behind stop.
+    pub fn open(&mut self, pane: NetPane) {
+        self.sub.selected = pane.index();
+        self.stop_hidden();
+    }
+
+    /// The selected adapter's name.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn selected_name(&self) -> Option<&str> {
+        self.selected.as_deref()
+    }
+
+    fn adapter_list(&self) -> &[Adapter] {
+        listed(&self.adapters)
+    }
+
+    /// The selected adapter, when the list has it.
+    fn selected_adapter(&self) -> Option<&Adapter> {
+        let name = self.selected.as_deref()?;
+        self.adapter_list().iter().find(|a| a.name == name)
+    }
+
+    fn is_default(&self, name: &str) -> bool {
+        self.default_name.as_deref() == Some(name)
+    }
+
+    /// A text field of the visible pane has the focus.
+    fn pane_text_focus(&self) -> bool {
+        match self.pane() {
+            NetPane::Ping => self.ping.text_focus(),
+            NetPane::Connections => self.conns.filtering,
+            _ => false,
+        }
+    }
+
+    /// Notes the feeds' default adapter (on every event), for the ● and the first
+    /// selection.
+    pub fn follow(&mut self, feeds: &Feeds) {
+        let name = feeds.adapter.ready().map(|a| a.name.clone());
+        if name.is_some() && name != self.default_name {
+            self.default_name = name;
+            self.sync();
+        }
+    }
+
+    /// A new adapter list (or its error); the selection stays on the same name.
+    pub fn set_adapters(&mut self, adapters: Slot<Vec<Adapter>>) {
+        self.adapters = adapters;
+        self.sync();
+    }
+
+    /// Keeps the selection on the same adapter name; when it is gone, on the same row.
+    /// Nothing selected yet: the default adapter, else the first. With no list (still
+    /// loading, or failed) the name is kept for when it comes back.
+    fn sync(&mut self) {
+        let list = listed(&self.adapters);
+        if list.is_empty() {
+            return;
+        }
+        let want = self.selected.as_deref().or(self.default_name.as_deref());
+        let pos = want.and_then(|n| list.iter().position(|a| a.name == n));
+        match pos {
+            Some(p) => self.list.select(Some(p)),
+            None => self.list.clamp(list.len()),
+        }
+        self.selected = self.list.selected().map(|i| list[i].name.clone());
+    }
+
+    /// Leaving the tab: the pane's jobs stop and its fields stop taking keys.
+    pub fn leave(&mut self) {
+        self.traffic.stop();
+        self.ping.stop();
+        self.ping.cancel_edit();
+        self.conns.filtering = false;
+    }
+
+    /// `r`: the adapters (and the connections) are read again at the next tick.
+    pub fn refresh(&mut self) {
+        self.adapters_due = None;
+        self.conns.stale = true;
+    }
+
+    /// Stops what the visible pane and adapter do not need: the own traffic meter
+    /// (another pane, another adapter, or the default one) and the pings (another pane).
+    fn stop_hidden(&mut self) {
+        let pane = self.pane();
+        let keep = pane == NetPane::Traffic
+            && self
+                .traffic
+                .running_for()
+                .is_some_and(|n| self.selected.as_deref() == Some(n) && !self.is_default(n));
+        if !keep {
+            self.traffic.stop();
+        }
+        if pane != NetPane::Ping {
+            self.ping.stop();
+        }
+    }
+
+    /// While the tab is visible: reads the adapters when due and starts the visible
+    /// pane's job.
+    pub fn on_tick(&mut self, now: Instant, feeds: &Feeds, runner: &Runner) {
+        self.follow(feeds);
+        if !self.adapters_task.is_running() && self.adapters_due.is_none_or(|t| now >= t) {
+            self.adapters_due = Some(now + ADAPTERS_EVERY);
+            self.adapters_task
+                .start(run(runner, |_| pnet::active_adapters()));
+        }
+        match self.pane() {
+            NetPane::Traffic => {
+                let own = self
+                    .selected_adapter()
+                    .filter(|a| !self.is_default(&a.name))
+                    .cloned();
+                if let Some(a) = own
+                    && self.traffic.running_for() != Some(a.name.as_str())
+                {
+                    self.traffic.start(a, runner);
+                }
+            }
+            NetPane::Ping => self.ping.ensure(runner),
+            NetPane::Connections => self.conns.ensure(runner),
+            // Ports, Who is on, Speed test, IP config.
+            _ => {}
+        }
+    }
+
+    /// Applies what the jobs posted; the notice of a job that just finished (none of
+    /// this pane set's jobs gives one).
+    pub fn poll(&mut self) -> Option<Notice> {
+        if let Some(r) = finished(&mut self.adapters_task) {
+            self.set_adapters(Slot::from_result(r));
+        }
+        self.traffic.poll();
+        self.ping.poll();
+        self.conns.poll();
+        None
+    }
+
+    pub fn handle(&mut self, key: KeyEvent, feeds: &Feeds, cx: &mut Cx) {
+        // A field of the pane takes every key, `←`/`→` included.
+        if self.pane_text_focus() {
+            self.pane_key(key, feeds, cx);
+            return self.stop_hidden();
+        }
+        if self.sub.handle(key) {
+            return self.stop_hidden();
+        }
+        if !self.pane_key(key, feeds, cx) && self.pane().uses_adapter() {
+            self.adapter_key(key);
+        }
+        self.stop_hidden();
+    }
+
+    /// A key for the visible pane; `true` when it used it.
+    fn pane_key(&mut self, key: KeyEvent, _feeds: &Feeds, cx: &mut Cx) -> bool {
+        match self.pane() {
+            NetPane::Info => match key.code {
+                KeyCode::Char('c') => {
+                    let ip = self
+                        .selected_adapter()
+                        .and_then(Adapter::primary_ipv4)
+                        .map(|c| c.address.to_string());
+                    if let Some(ip) = ip {
+                        cx.effects.push(Effect::Copy(ip));
+                    }
+                    true
+                }
+                _ => false,
+            },
+            NetPane::Ping => self.ping.handle(key),
+            NetPane::Connections => self.conns.handle(key),
+            NetPane::Traffic
+            | NetPane::Ports
+            | NetPane::WhoIsOn
+            | NetPane::Speedtest
+            | NetPane::IpConfig => false,
+        }
+    }
+
+    /// `↑↓` `PgUp/PgDn` `Home/End` in the adapter list.
+    fn adapter_key(&mut self, key: KeyEvent) {
+        let len = self.adapter_list().len();
+        if len == 0 {
+            return;
+        }
+        let page = usize::from(self.list_body.height / ITEM_H).max(1);
+        match key.code {
+            KeyCode::Up => self.list.select_prev(len),
+            KeyCode::Down => self.list.select_next(len),
+            KeyCode::PageUp => self.list.select_page(len, page, false),
+            KeyCode::PageDown => self.list.select_page(len, page, true),
+            KeyCode::Home => self.list.select_home(len),
+            KeyCode::End => self.list.select_end(len),
+            _ => return,
+        }
+        self.select_row();
+    }
+
+    /// The adapter of the selected row becomes the selection.
+    fn select_row(&mut self) {
+        let name = self
+            .list
+            .selected()
+            .and_then(|i| self.adapter_list().get(i))
+            .map(|a| a.name.clone());
+        if name.is_some() {
+            self.selected = name;
+        }
+    }
+
+    /// Clicks pick a sub-tab or an adapter; the wheel scrolls the list under it.
+    pub fn on_mouse(&mut self, m: MouseEvent, _feeds: &Feeds) {
+        if self.sub.on_mouse(m) {
+            return self.stop_hidden();
+        }
+        let at = Position::new(m.column, m.row);
+        if self.list_body.contains(at) {
+            let len = self.adapter_list().len();
+            match m.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    let row = self.list.offset() + usize::from((m.row - self.list_body.y) / ITEM_H);
+                    if row < len {
+                        self.list.select(Some(row));
+                    }
+                }
+                MouseEventKind::ScrollDown => self.list.move_by(WHEEL_ROWS, len),
+                MouseEventKind::ScrollUp => self.list.move_by(-WHEEL_ROWS, len),
+                _ => return,
+            }
+            self.select_row();
+            return self.stop_hidden();
+        }
+        match self.pane() {
+            NetPane::Ping => self.ping.on_mouse(m),
+            NetPane::Connections => self.conns.on_mouse(m),
+            _ => {}
+        }
+    }
+
+    /// Draws the sub-tabs across the top, the adapters on the left and the pane.
+    pub fn render(&mut self, f: &mut Frame, area: Rect, feeds: &Feeds, marker: Marker) {
+        self.sync();
+        let [tabs, main] =
+            Layout::vertical([Constraint::Length(2), Constraint::Fill(1)]).areas(area);
+        self.sub.render(f, tabs, CYAN);
+        let left_w = if area.width >= FULL_COLS { 32 } else { 26 };
+        let [left, right] =
+            Layout::horizontal([Constraint::Length(left_w), Constraint::Fill(1)]).areas(main);
+        self.render_adapters(f, left);
+        self.render_pane(f, right, feeds, marker);
+    }
+
+    fn render_adapters(&mut self, f: &mut Frame, area: Rect) {
+        let blk = focused(
+            panel("ADAPTERS", CYAN, Some("● default")),
+            self.pane().uses_adapter(),
+        );
+        let inner = blk.inner(area).inner(Margin::new(1, 0));
+        f.render_widget(blk, area);
+        self.list_body = inner;
+        let list = listed(&self.adapters);
+        if list.is_empty() {
+            let line = slot_line(&self.adapters)
+                .unwrap_or_else(|| dim_line("No active adapter with an IPv4 address"));
+            return f.render_widget(Paragraph::new(line), inner);
+        }
+        let per_page = usize::from((inner.height / ITEM_H).max(1));
+        self.list.scroll_into_view(per_page);
+        let width = usize::from(inner.width.saturating_sub(3));
+        let mut lines = Vec::new();
+        for (i, a) in list
+            .iter()
+            .enumerate()
+            .skip(self.list.offset())
+            .take(per_page)
+        {
+            let sel = self.list.selected() == Some(i);
+            let bg = if sel { SEL } else { Color::Reset };
+            let mark = if sel { s("▌", CYAN) } else { s(" ", FG) };
+            let dot = if self.is_default(&a.name) {
+                s("● ", CYAN)
+            } else {
+                s("  ", FG)
+            };
+            let ip = a.primary_ipv4().map_or_else(
+                || "no IPv4".to_string(),
+                |c| format!("{}/{}", c.address, c.prefix),
+            );
+            let kind = match a.kind {
+                AdapterKind::Ethernet => "Ethernet",
+                AdapterKind::Wifi => "Wi-Fi",
+                AdapterKind::Loopback => "Loopback",
+                AdapterKind::Other => "Other",
+            };
+            let mut detail = vec![s(format!("  {kind}"), DIM)];
+            match (a.up, a.link_speed_bps) {
+                (false, _) => detail.push(s(" · down", RED)),
+                (true, Some(bps)) => detail.push(s(format!(" · {}", format_link_speed(bps)), DIM)),
+                (true, None) => {}
+            }
+            let style = Style::new().bg(bg);
+            lines.push(
+                Line::from(vec![mark.clone(), dot, b(clip(&a.name, width), FG)]).style(style),
+            );
+            lines.push(Line::from(vec![mark.clone(), s(format!("  {ip}"), FG)]).style(style));
+            let mut third = vec![mark];
+            third.extend(detail);
+            lines.push(Line::from(third).style(style));
+            lines.push(Line::default());
+        }
+        f.render_widget(Paragraph::new(lines), inner);
+    }
+
+    fn render_pane(&mut self, f: &mut Frame, area: Rect, feeds: &Feeds, marker: Marker) {
+        match self.pane() {
+            NetPane::Info => {
+                let a = self.selected_adapter();
+                let default = a.is_some_and(|a| self.is_default(&a.name));
+                info::render(f, area, &self.adapters, a, default, feeds);
+            }
+            NetPane::Traffic => {
+                let a = self.selected_adapter();
+                let src = match a {
+                    Some(a) if self.is_default(&a.name) => traffic::Source::feeds(feeds),
+                    Some(a) => self.traffic.source(&a.name),
+                    None => traffic::Source::none(),
+                };
+                let name = a.map(|a| a.name.as_str());
+                traffic::render(f, area, &self.adapters, name, &src, marker);
+            }
+            NetPane::Ping => self.ping.render(f, area),
+            NetPane::Connections => self.conns.render(f, area),
+            pane @ (NetPane::Ports | NetPane::WhoIsOn | NetPane::Speedtest | NetPane::IpConfig) => {
+                let title = NetPane::TITLES[pane.index()].to_uppercase();
+                let blk = panel(&title, CYAN, None);
+                let inner = blk.inner(area).inner(Margin::new(1, 0));
+                f.render_widget(blk, area);
+                let lines = vec![
+                    Line::from(s("Coming soon in the terminal UI. Meanwhile:", DIM)),
+                    Line::default(),
+                    Line::from(s(pane.cli_hint(), FG)),
+                ];
+                f.render_widget(Paragraph::new(lines), inner);
+            }
+        }
+    }
+}
+
+/// The adapters of the list (none while loading or after an error).
+fn listed(adapters: &Slot<Vec<Adapter>>) -> &[Adapter] {
+    adapters.ready().map_or(&[], Vec::as_slice)
+}
+
+/// `text` cut to `width` chars, with `…` when it was longer.
+fn clip(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(width.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+impl NetworkScreen {
+    /// The sample adapters, ping rows with a history and the connections.
+    pub(crate) fn fill_sample(&mut self, feeds: &Feeds) {
+        self.follow(feeds);
+        self.set_adapters(Slot::Ready(crate::tui::screens::sample::network_adapters()));
+        self.ping.fill_sample();
+        self.conns.data = Slot::Ready(crate::tui::screens::sample::connections());
+        self.conns.stale = false;
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -2,6 +2,7 @@
 
 pub mod edid;
 pub mod home;
+pub mod network;
 pub mod scan;
 pub mod system;
 

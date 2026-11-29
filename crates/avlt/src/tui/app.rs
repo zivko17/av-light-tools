@@ -24,7 +24,8 @@ use super::feeds::Feeds;
 use super::palette::{Action, Entry, Palette, Target};
 use super::screen::{Placeholder, Screen};
 use super::screens::edid::EdidScreen;
-use super::screens::home::HomeScreen;
+use super::screens::home::{HomePanel, HomeScreen};
+use super::screens::network::{NetPane, NetworkScreen};
 use super::screens::scan::{ScanScreen, ScanState, start_scan};
 use super::screens::system::SystemScreen;
 use super::theme::{AMBER, BG, BLUE, CYAN, DIM, FG, GREEN, MAGENTA, MIN_SIZE, graph_marker};
@@ -152,6 +153,7 @@ pub struct App {
     /// The session's scan, shown by Home and Scan.
     scan_state: ScanState,
     home: HomeScreen,
+    network: NetworkScreen,
     scan: ScanScreen,
     system: SystemScreen,
     edid: EdidScreen,
@@ -191,6 +193,7 @@ impl App {
             feeds,
             scan_state,
             home: HomeScreen::default(),
+            network: NetworkScreen::default(),
             scan: ScanScreen::default(),
             system: SystemScreen::default(),
             edid: EdidScreen::default(),
@@ -209,6 +212,9 @@ impl App {
     }
 
     pub fn set_tab(&mut self, tab: Tab) {
+        if self.tab == Tab::Network && tab != Tab::Network {
+            self.network.leave();
+        }
         if self.tab == Tab::Scan && tab != Tab::Scan {
             self.scan.leave(&mut self.scan_state);
         }
@@ -226,10 +232,11 @@ impl App {
     fn screen_of(&self, tab: Tab) -> &dyn Screen {
         match tab {
             Tab::Home => &self.home,
+            Tab::Network => &self.network,
             Tab::Scan => &self.scan,
             Tab::System => &self.system,
             Tab::Edid => &self.edid,
-            Tab::Network | Tab::Audio | Tab::Video | Tab::Tools => &Placeholder,
+            Tab::Audio | Tab::Video | Tab::Tools => &Placeholder,
         }
     }
 
@@ -248,6 +255,17 @@ impl App {
     #[cfg(test)]
     pub(crate) fn scan_state_mut(&mut self) -> &mut ScanState {
         &mut self.scan_state
+    }
+
+    /// The Network screen.
+    #[cfg(test)]
+    pub(crate) fn network(&self) -> &NetworkScreen {
+        &self.network
+    }
+
+    #[cfg(test)]
+    pub(crate) fn network_mut(&mut self) -> &mut NetworkScreen {
+        &mut self.network
     }
 
     /// The System screen.
@@ -320,6 +338,10 @@ impl App {
         self.scan_state.follow_adapter(&self.feeds.adapter);
         self.scan_state.poll();
         self.scan.poll(&mut self.scan_state);
+        if let Some(n) = self.network.poll() {
+            self.notice = Some((n, Instant::now()));
+        }
+        self.network.follow(&self.feeds);
         if let Some(n) = self.system.poll() {
             self.notice = Some((n, Instant::now()));
         }
@@ -332,6 +354,10 @@ impl App {
             Event::Mouse(m) => self.on_mouse(m, &mut fx),
             Event::Tick => {
                 self.feeds.on_tick(Instant::now(), &self.runner);
+                if self.tab == Tab::Network {
+                    self.network
+                        .on_tick(Instant::now(), &self.feeds, &self.runner);
+                }
                 if self.tab == Tab::Scan {
                     self.scan
                         .on_tick(Instant::now(), &mut self.scan_state, &self.runner);
@@ -402,6 +428,7 @@ impl App {
             KeyCode::Char('q') => self.request_quit(fx),
             KeyCode::Char('r') => {
                 self.feeds.refresh_all(&self.runner);
+                self.network.refresh();
                 self.system.refresh();
                 self.edid.refresh();
             }
@@ -420,6 +447,7 @@ impl App {
         let mut goto = None;
         match self.tab {
             Tab::Home => goto = self.home.handle(k, &mut self.scan_state, &mut cx),
+            Tab::Network => self.network.handle(k, &self.feeds, &mut cx),
             Tab::Scan => self.scan.handle(k, &mut self.scan_state, &mut cx),
             Tab::System => self.system.handle(k, &self.feeds, &mut cx),
             Tab::Edid => self.edid.handle(k, &self.feeds, &mut cx),
@@ -431,6 +459,14 @@ impl App {
         self.finish(effects, notice, fx);
         if let Some(tab) = goto {
             self.set_tab(tab);
+            // Home's Traffic and Latency panels open their pane.
+            if tab == Tab::Network {
+                self.network.open(match self.home.focus {
+                    HomePanel::Traffic => NetPane::Traffic,
+                    HomePanel::Latency => NetPane::Ping,
+                    _ => NetPane::Info,
+                });
+            }
         }
     }
 
@@ -560,6 +596,7 @@ impl App {
         // The active screen; the placeholders have nothing to click.
         match self.tab {
             Tab::Home => self.home.on_mouse(m),
+            Tab::Network => self.network.on_mouse(m, &self.feeds),
             Tab::Scan => self.scan.on_mouse(m, &mut self.scan_state),
             Tab::System => {
                 let mut cx = Cx {
@@ -601,6 +638,7 @@ impl App {
                 self.home
                     .render(f, body, &self.scan_state, &self.feeds, self.marker);
             }
+            Tab::Network => self.network.render(f, body, &self.feeds, self.marker),
             Tab::Scan => {
                 self.scan
                     .render(f, body, &mut self.scan_state, &self.feeds, self.marker);
@@ -736,10 +774,10 @@ mod tests {
     #[test]
     fn placeholder_shows_cli_hint() {
         let mut a = app();
-        a.handle(key('2'));
-        assert_eq!(a.tab(), Tab::Network);
+        a.handle(key('5'));
+        assert_eq!(a.tab(), Tab::Audio);
         let s = draw(&mut a, 170, 48);
-        assert!(s.contains("avlt net --help"), "{s}");
+        assert!(s.contains("avlt sys audio"), "{s}");
         assert!(s.contains("Coming soon in the terminal UI."), "{s}");
     }
 
@@ -803,6 +841,27 @@ mod tests {
         a.handle(key('o'));
         typed(&mut a, "C:\\EDID\\x.bin");
         println!("{}", draw(&mut a, 120, 30));
+        a.handle(code(KeyCode::Esc));
+        // Network: each built pane wide and narrow, then the targets field open.
+        let sample_feeds = crate::tui::screens::sample::feeds();
+        a.network_mut().fill_sample(&sample_feeds);
+        a.handle(key('2'));
+        for pane in [
+            NetPane::Info,
+            NetPane::Traffic,
+            NetPane::Ping,
+            NetPane::Connections,
+        ] {
+            a.network_mut().open(pane);
+            println!("{}", draw(&mut a, 170, 48));
+            println!("{}", draw(&mut a, 100, 30));
+        }
+        a.network_mut().open(NetPane::Ping);
+        a.handle(key('a'));
+        println!("{}", draw(&mut a, 100, 30));
+        a.handle(code(KeyCode::Esc));
+        a.network_mut().open(NetPane::Ports);
+        println!("{}", draw(&mut a, 100, 30));
     }
 
     /// One `<span>` per cell, in a dark window frame (the mockup exporter's approach).
@@ -1435,7 +1494,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
     #[test]
     fn placeholders_have_no_keys() {
         let mut a = app();
-        a.handle(key('2'));
+        a.handle(key('5'));
         assert!(a.screen().screen_keys().is_empty());
         a.handle(key('?'));
         let s = draw(&mut a, 170, 48);

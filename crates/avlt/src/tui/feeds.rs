@@ -236,7 +236,7 @@ pub fn edid_summaries(devices: Vec<DisplayDevice>) -> Vec<EdidSummary> {
 }
 
 /// What the ping job posts: the resolved targets once, then one round per second.
-enum PingMsg {
+pub(crate) enum PingMsg {
     Targets(Vec<(String, Option<Ipv4Addr>)>),
     Round(PingRound),
 }
@@ -514,7 +514,7 @@ fn poll_live<S>(
 /// ticks are skipped) until cancelled. An error is posted as [`LiveMsg::Failed`] and the
 /// sampler is opened again at the next tick (a transient WMI/PDH hiccup, a pulled
 /// cable), except [`Error::Unsupported`], which ends the job: retrying cannot help.
-fn sample_every<S, P, O, F>(
+pub(crate) fn sample_every<S, P, O, F>(
     runner: &Runner,
     every: Duration,
     mut open: O,
@@ -575,7 +575,7 @@ fn next_due(due: Instant, every: Duration, now: Instant) -> Instant {
 
 /// Resolves `hosts` (blocking DNS, off the async workers), then pings them all every
 /// second.
-fn start_pings(runner: &Runner, hosts: Vec<String>) -> Job<PingMsg> {
+pub(crate) fn start_pings(runner: &Runner, hosts: Vec<String>) -> Job<PingMsg> {
     runner.spawn(|tx| async move {
         let names = hosts.clone();
         let targets = tokio::task::spawn_blocking(move || pnet::ping_targets(&hosts))
