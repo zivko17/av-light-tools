@@ -1,8 +1,10 @@
 //! The identity card's fields and the text report `c` copies (the CLI's `edid info`
 //! text from avlt-core, plus the checks with their hints).
 
+use avlt_core::edid::Edid;
 use avlt_core::edid::check::{Finding, Severity};
-use avlt_core::edid::{Edid, text};
+use avlt_core::edid::text::{self, InfoLine};
+use avlt_core::sys::model::DisplayMode;
 
 use super::modes::timing_text;
 
@@ -86,21 +88,32 @@ pub fn mark(s: Severity) -> &'static str {
 }
 
 /// The plain-text report `c` copies: the text of `avlt edid info`, then the findings as
-/// `avlt edid check` prints them, each with its hint underneath.
-pub fn report_text(name: &str, e: &Edid, findings: &[Finding]) -> String {
+/// `avlt edid check` prints them, each with its hint underneath, then the mode Windows
+/// runs the display at (when known).
+pub fn report_text(
+    name: &str,
+    e: &Edid,
+    findings: &[Finding],
+    current: Option<DisplayMode>,
+) -> String {
     let mut lines = vec![text::title(name)];
     lines.extend(text::info_lines(e));
     lines.push(String::new());
     lines.push("--- Checks ---".to_string());
     for f in findings {
-        lines.push(match f.severity {
-            Severity::Ok => format!("    {}", f.message),
-            Severity::Error => format!("    [ERROR] {}", f.message),
-            Severity::Warn => format!("    [WARN ] {}", f.message),
-        });
+        lines.push(text::check_line(f).plain());
         if let Some(h) = f.hint {
             lines.push(format!("            {h}"));
         }
+    }
+    if let Some(m) = current {
+        lines.push(String::new());
+        lines.push("--- Windows ---".to_string());
+        let mode = InfoLine::Field {
+            label: "Current mode:".into(),
+            value: format!("{}x{} @ {} Hz", m.width, m.height, m.refresh_hz),
+        };
+        lines.push(mode.plain());
     }
     let mut out = lines.join("\n");
     out.push('\n');

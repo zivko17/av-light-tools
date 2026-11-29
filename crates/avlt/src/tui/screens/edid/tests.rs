@@ -188,6 +188,20 @@ fn copy_report() {
         "{text}"
     );
     assert!(text.contains("Normal for projectors"), "the hints: {text}");
+    assert!(
+        text.ends_with("\n--- Windows ---\n  Current mode:      3840x2160 @ 50 Hz\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn copied_report_omits_windows_mode_when_unknown() {
+    let feeds = sample::feeds();
+    let items = feeds.edid.ready().unwrap();
+    let item = items.iter().find(|i| i.index == 3).unwrap();
+    let text = report::report_text(&item.name, &item.resolved.edid, &item.findings, None);
+    assert!(!text.contains("--- Windows ---"), "{text}");
+    assert!(text.contains("\n--- Checks ---\n"), "{text}");
 }
 
 #[test]

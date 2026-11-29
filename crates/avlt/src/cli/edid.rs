@@ -215,12 +215,17 @@ fn info(a: &SourceArgs, out: &Out) -> Result<()> {
 fn print_info(name: &str, e: &Edid, out: &Out) {
     out.title(&text::title(name));
     for l in text::info_report(e) {
-        match l {
-            InfoLine::Title(s) => out.title(&s),
-            InfoLine::Field { label, value } => out.field(&label, &value),
-            InfoLine::Ok(s) => out.ok(&s),
-            InfoLine::Plain(s) => line(&s),
-        }
+        print_line(l, out);
+    }
+}
+
+/// Prints a report line with the colour its kind gets.
+fn print_line(l: InfoLine, out: &Out) {
+    match l {
+        InfoLine::Title(s) => out.title(&s),
+        InfoLine::Field { label, value } => out.field(&label, &value),
+        InfoLine::Ok(s) => out.ok(&s),
+        InfoLine::Plain(s) => line(&s),
     }
 }
 
@@ -257,11 +262,7 @@ fn check(a: &CheckArgs, out: &Out) -> Result<()> {
             line("");
             out.title(&format!("--- {} ---", r.source));
             for f in &r.findings {
-                match f.severity {
-                    Severity::Ok => out.ok(&format!("    {}", f.message)),
-                    Severity::Error => line(&format!("    [ERROR] {}", f.message)),
-                    Severity::Warn => line(&format!("    [WARN ] {}", f.message)),
-                }
+                print_line(text::check_line(f), out);
             }
         }
     });

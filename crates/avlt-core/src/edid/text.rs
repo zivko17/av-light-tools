@@ -4,6 +4,7 @@
 //! highlights; [`info_lines`] is the same report as plain text.
 
 use super::Edid;
+use super::check::{Finding, Severity};
 use super::timing::vic_label;
 
 /// One line of the `edid info` report.
@@ -40,6 +41,16 @@ pub fn title(name: &str) -> String {
 /// The lines `avlt edid info` prints after its [`title`], without colours.
 pub fn info_lines(edid: &Edid) -> Vec<String> {
     info_report(edid).iter().map(InfoLine::plain).collect()
+}
+
+/// A finding as `avlt edid check` prints it: `    [ERROR] ...`, `    [WARN ] ...`, or the
+/// message highlighted for `Ok`.
+pub fn check_line(f: &Finding) -> InfoLine {
+    match f.severity {
+        Severity::Ok => InfoLine::Ok(format!("    {}", f.message)),
+        Severity::Error => InfoLine::Plain(format!("    [ERROR] {}", f.message)),
+        Severity::Warn => InfoLine::Plain(format!("    [WARN ] {}", f.message)),
+    }
 }
 
 fn yes_no(v: bool) -> &'static str {
@@ -344,6 +355,27 @@ mod tests {
             value: "2.2".into(),
         };
         assert_eq!(l.plain(), format!("  {:<18} 2.2", "Gamma:"));
+    }
+
+    #[test]
+    fn check_lines_match_edid_check() {
+        let f = |severity, message: &str| Finding {
+            severity,
+            message: message.into(),
+            hint: None,
+        };
+        assert_eq!(
+            check_line(&f(Severity::Error, "bad")).plain(),
+            "    [ERROR] bad"
+        );
+        assert_eq!(
+            check_line(&f(Severity::Warn, "meh")).plain(),
+            "    [WARN ] meh"
+        );
+        assert_eq!(
+            check_line(&f(Severity::Ok, "fine")),
+            InfoLine::Ok("    fine".into())
+        );
     }
 
     #[test]
