@@ -305,6 +305,7 @@ pub struct AudioDevice {
     /// Master volume of this device, percent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub volume_pct: Option<f64>,
+    /// Mute state of this device.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<bool>,
 }

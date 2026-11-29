@@ -15,6 +15,7 @@ pub fn audio_devices() -> Result<AudioReport> {
 
 #[cfg(windows)]
 mod imp {
+    use avlt_core::sys::audio_format::parse_wave_format;
     use avlt_core::sys::model::{AudioDevice, AudioFlow, AudioFormat, AudioReport};
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
@@ -22,13 +23,14 @@ mod imp {
         DEVICE_STATE_ACTIVE, EDataFlow, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
         PKEY_AudioEngine_DeviceFormat, eCapture, eConsole, eRender,
     };
-    use windows::Win32::System::Com::StructuredStorage::{
-        PropVariantClear, PropVariantToBSTR, PropVariantToBuffer,
-    };
+    use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToBSTR};
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
         CoUninitialize, STGM_READ,
     };
+
+    use windows::Win32::System::Variant::VT_BLOB;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 
     use crate::{Error, Result};
 
@@ -47,10 +49,9 @@ mod imp {
         }
     }
 
-    fn friendly_name(dev: &IMMDevice) -> Option<String> {
+    fn friendly_name(store: &IPropertyStore) -> Option<String> {
         // SAFETY: the PROPVARIANT returned by GetValue is owned here and cleared once.
         unsafe {
-            let store = dev.OpenPropertyStore(STGM_READ).ok()?;
             let mut pv = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
             let name = PropVariantToBSTR(&pv).ok().map(|b| b.to_string());
             let _ = PropVariantClear(&mut pv);
@@ -58,51 +59,26 @@ mod imp {
         }
     }
 
-    const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
-    /// Size of `WAVEFORMATEX` and of `WAVEFORMATEXTENSIBLE` (packed).
-    const WFX_LEN: usize = 18;
-    const WFX_EXT_LEN: usize = 40;
-
     /// Shared-mode engine format from the endpoint's `PKEY_AudioEngine_DeviceFormat`
-    /// (a WAVEFORMATEX blob).
-    fn device_format(dev: &IMMDevice) -> Option<AudioFormat> {
-        // SAFETY: the PROPVARIANT returned by GetValue is owned here and cleared once;
-        // PropVariantToBuffer writes at most `cb` bytes into buffers of that size.
+    /// (a VT_BLOB holding a WAVEFORMATEX).
+    fn device_format(store: &IPropertyStore) -> Option<AudioFormat> {
+        // SAFETY: the PROPVARIANT from GetValue is owned here and cleared exactly once.
+        // For VT_BLOB, `pBlobData` is valid for `cbSize` bytes until PropVariantClear, and
+        // the bytes are copied into an owned Vec before that call.
         unsafe {
-            let store = dev.OpenPropertyStore(STGM_READ).ok()?;
             let mut pv = store.GetValue(&PKEY_AudioEngine_DeviceFormat).ok()?;
-            let mut head = [0u8; WFX_LEN];
-            let ok = PropVariantToBuffer(&pv, head.as_mut_ptr().cast(), WFX_LEN as u32).is_ok();
-            let mut ext = [0u8; WFX_EXT_LEN];
-            let ext_ok =
-                ok && PropVariantToBuffer(&pv, ext.as_mut_ptr().cast(), WFX_EXT_LEN as u32).is_ok();
+            let inner = &pv.Anonymous.Anonymous;
+            let bytes = if inner.vt == VT_BLOB {
+                let blob = inner.Anonymous.blob;
+                (!blob.pBlobData.is_null() && blob.cbSize > 0).then(|| {
+                    std::slice::from_raw_parts(blob.pBlobData, blob.cbSize as usize).to_vec()
+                })
+            } else {
+                None
+            };
             let _ = PropVariantClear(&mut pv);
-            ok.then(|| parse_format(&head, ext_ok.then_some(&ext)))?
+            parse_wave_format(&bytes?)
         }
-    }
-
-    /// Reads the little-endian WAVEFORMATEX fields; `ext` holds the full
-    /// WAVEFORMATEXTENSIBLE when the blob was long enough.
-    fn parse_format(head: &[u8; WFX_LEN], ext: Option<&[u8; WFX_EXT_LEN]>) -> Option<AudioFormat> {
-        let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
-        let tag = u16_at(head, 0);
-        let channels = u16_at(head, 2);
-        let rate = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
-        let mut bits = u16_at(head, 14);
-        if tag == WAVE_FORMAT_EXTENSIBLE
-            && let Some(e) = ext
-        {
-            // The container size is in wBitsPerSample; the real depth follows the header.
-            let valid = u16_at(e, WFX_LEN);
-            if valid != 0 {
-                bits = valid;
-            }
-        }
-        (rate != 0 && channels != 0).then_some(AudioFormat {
-            sample_rate_hz: rate,
-            bits,
-            channels,
-        })
     }
 
     fn endpoint_volume(dev: &IMMDevice) -> (Option<f64>, Option<bool>) {
@@ -141,13 +117,17 @@ mod imp {
                     continue;
                 };
                 let id = device_id(&dev).unwrap_or_default();
+                let store = dev.OpenPropertyStore(STGM_READ).ok();
                 let (volume_pct, muted) = endpoint_volume(&dev);
                 out.push(AudioDevice {
-                    name: friendly_name(&dev).unwrap_or_else(|| "(unnamed device)".into()),
+                    name: store
+                        .as_ref()
+                        .and_then(friendly_name)
+                        .unwrap_or_else(|| "(unnamed device)".into()),
                     flow,
                     default: default_id.as_deref() == Some(id.as_str()),
                     id,
-                    format: device_format(&dev),
+                    format: store.as_ref().and_then(device_format),
                     volume_pct,
                     muted,
                 });
