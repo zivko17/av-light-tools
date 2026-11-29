@@ -510,6 +510,15 @@ mod tests {
         assert_eq!(a.handle(key('q')), vec![Effect::Quit]);
     }
 
+    #[test]
+    fn ctrl_c_always_quits() {
+        let ctrl_c = || Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        let mut a = app();
+        assert_eq!(a.handle(ctrl_c()), vec![Effect::Quit]);
+        a.handle(ctrl_p());
+        assert_eq!(a.handle(ctrl_c()), vec![Effect::Quit]);
+    }
+
     // The one App test with real feeds; Linux answers Unsupported at once.
     #[cfg(not(windows))]
     #[test]

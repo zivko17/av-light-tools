@@ -269,6 +269,8 @@ pub struct Feeds {
     net_pending: bool,
     /// The adapter the traffic job measures.
     traffic_adapter: Option<String>,
+    /// The gateway of the last adapter read that succeeded.
+    last_gateway: Option<Ipv4Addr>,
     next_periodic: Option<Instant>,
     /// Started and not stopped: [`Feeds::on_tick`] starts jobs only then.
     running: bool,
@@ -297,6 +299,7 @@ impl Default for Feeds {
             jobs: Jobs::default(),
             net_pending: false,
             traffic_adapter: None,
+            last_gateway: None,
             next_periodic: None,
             running: false,
         }
@@ -414,7 +417,8 @@ impl Feeds {
     /// new gateway) and traffic on the adapter (restarted when its name changed).
     fn start_net(&mut self, runner: &Runner) {
         let adapter = self.adapter.ready();
-        let gateway = adapter.and_then(|a| a.gateways.first().copied());
+        let gateway = net_gateway(&self.adapter, self.last_gateway);
+        self.last_gateway = gateway;
         let targets = watch_targets(&self.cfg, gateway);
         let same = self.pings.iter().map(|t| &t.host).eq(targets.iter());
         if !same || self.jobs.pings.is_none() {
@@ -441,6 +445,15 @@ impl Feeds {
                 TrafficMeter::sample,
             ));
         }
+    }
+}
+
+/// The gateway pings target: the adapter's, or after a failed read the last one known,
+/// so a transient error does not rebuild the pings (and wipe their history).
+fn net_gateway(adapter: &Slot<Adapter>, last: Option<Ipv4Addr>) -> Option<Ipv4Addr> {
+    match adapter {
+        Slot::Ready(a) => a.gateways.first().copied(),
+        Slot::Loading | Slot::Failed(_) => last,
     }
 }
 
@@ -741,6 +754,36 @@ mod tests {
         assert_eq!(s[0].name, "Monitor 2");
         assert_eq!(s[0].resolved.display, Some(2));
         assert!(!s[0].findings.is_empty());
+    }
+
+    #[test]
+    fn failed_adapter_read_keeps_the_last_gateway() {
+        use avlt_core::net::model::AdapterKind;
+        let gw = Ipv4Addr::new(192, 168, 1, 1);
+        let adapter = |gateways: Vec<Ipv4Addr>| Adapter {
+            name: "Ethernet".into(),
+            description: String::new(),
+            index: 1,
+            kind: AdapterKind::Ethernet,
+            up: true,
+            mac: None,
+            ipv4: Vec::new(),
+            gateways,
+            dns: Vec::new(),
+            dhcp: true,
+            link_speed_bps: None,
+            metric: 1,
+        };
+        assert_eq!(net_gateway(&Slot::Ready(adapter(vec![gw])), None), Some(gw));
+        assert_eq!(
+            net_gateway(&Slot::Failed("hiccup".into()), Some(gw)),
+            Some(gw)
+        );
+        // A successful read without a gateway does drop it.
+        assert_eq!(
+            net_gateway(&Slot::Ready(adapter(Vec::new())), Some(gw)),
+            None
+        );
     }
 
     #[test]
