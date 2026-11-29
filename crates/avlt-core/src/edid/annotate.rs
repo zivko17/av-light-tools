@@ -1,6 +1,7 @@
 //! Labels the byte ranges of an EDID for the annotated hex view.
 
-use super::{BLOCK, Edid};
+use super::timing::parse_dtd;
+use super::{BLOCK, BaseBlock, Edid};
 
 /// A labelled byte range of the raw EDID.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,7 +12,7 @@ pub struct Span {
 }
 
 /// Labels the raw bytes of `edid`. Spans are sorted by offset, never overlap and never
-/// exceed `edid.raw.len()`. A blob without a complete base block yields no spans.
+/// exceed `edid.raw.len()`. A blob shorter than 128 bytes gets generic labels for the fixed fields that fit.
 pub fn annotate(edid: &Edid) -> Vec<Span> {
     let raw = &edid.raw;
     let mut spans = Vec::new();
@@ -29,44 +30,80 @@ pub fn annotate(edid: &Edid) -> Vec<Span> {
         }
     };
 
-    if let Some(base) = &edid.base {
-        push(0, 8, "header".into());
-        push(
-            8,
-            4,
-            format!(
+    let base = edid.base.as_ref();
+    push(0, 8, "header".into());
+    push(
+        8,
+        4,
+        match base {
+            Some(b) => format!(
                 "manufacturer {} product {:04X}",
-                base.manufacturer, base.product_code
+                b.manufacturer, b.product_code
             ),
-        );
-        push(12, 4, "serial".into());
-        push(16, 2, format!("week {} {}", base.week, base.year));
-        push(18, 2, format!("EDID {}", base.version));
-        push(20, 5, "input".into());
-        push(25, 10, "chromaticity".into());
-        push(35, 3, "established timings".into());
-        push(38, 16, "standard timings".into());
+            None => "manufacturer".into(),
+        },
+    );
+    push(12, 4, "serial".into());
+    push(
+        16,
+        2,
+        match base {
+            Some(b) => format!("week {} {}", b.week, b.year),
+            None => "week/year".into(),
+        },
+    );
+    push(
+        18,
+        2,
+        match base {
+            Some(b) => format!("EDID {}", b.version),
+            None => "EDID version".into(),
+        },
+    );
+    push(20, 5, "input".into());
+    push(25, 10, "chromaticity".into());
+    push(35, 3, "established timings".into());
+    push(38, 16, "standard timings".into());
 
-        let mut dtd = 0;
-        for off in (54..=108).step_by(18) {
-            let Some(d) = raw.get(off..off + 18) else {
-                continue;
-            };
-            let label = if d[..3] == [0, 0, 0] {
-                match (d[3], &base.range, &base.monitor_name, &base.serial_text) {
-                    (0xFD, Some(r), _, _) => format!("range {}-{} Hz", r.v_min, r.v_max),
-                    (0xFC, _, Some(n), _) => format!("name \"{n}\""),
-                    (0xFF, _, _, Some(n)) => format!("serial \"{n}\""),
-                    _ => "descriptor".into(),
+    for (slot, off) in (54..=108).step_by(18).enumerate() {
+        let Some(d) = raw
+            .get(off..off + 18)
+            .and_then(|s| <&[u8; 18]>::try_from(s).ok())
+        else {
+            continue;
+        };
+        let label = if d[..3] == [0, 0, 0] {
+            match (d[3], base) {
+                (0xFD, Some(BaseBlock { range: Some(r), .. })) => {
+                    format!("range {}-{} Hz", r.v_min, r.v_max)
                 }
-            } else if let Some(t) = base.timings.get(dtd) {
-                dtd += 1;
-                format!("DTD {dtd} {}×{} @ {}", t.h_active, t.v_active, t.refresh)
-            } else {
-                "descriptor".into()
-            };
-            push(off, 18, label);
-        }
+                (
+                    0xFC,
+                    Some(BaseBlock {
+                        monitor_name: Some(n),
+                        ..
+                    }),
+                ) => format!("name \"{n}\""),
+                (
+                    0xFF,
+                    Some(BaseBlock {
+                        serial_text: Some(n),
+                        ..
+                    }),
+                ) => format!("serial \"{n}\""),
+                _ => "descriptor".into(),
+            }
+        } else if base.is_some()
+            && let Some(t) = parse_dtd(d)
+        {
+            let hz = (t.refresh * 100.0).round() / 100.0;
+            format!("DTD {} {}×{} @ {hz}", slot + 1, t.h_active, t.v_active)
+        } else {
+            "descriptor".into()
+        };
+        push(off, 18, label);
+    }
+    if let Some(base) = base {
         push(126, 1, format!("extensions {}", base.ext_count));
         push(127, 1, format!("checksum {}", mark(0)));
     }
@@ -124,7 +161,35 @@ mod tests {
     fn annotate_truncated_is_safe() {
         let raw = synthetic_base();
         let spans = annotate(&decode(&raw[..100]));
+        let h = at(&spans, 0).unwrap();
+        assert_eq!((h.label.as_str(), h.len), ("header", 8));
+        assert!(at(&spans, 54).is_some());
+        assert!(at(&spans, 72).is_some_and(|s| s.label == "descriptor"));
+        assert!(at(&spans, 90).is_none());
         assert!(spans.iter().all(|s| s.offset + s.len <= 100));
+    }
+
+    #[test]
+    fn annotate_partial_trailing_bytes() {
+        let mut raw = synthetic_base().to_vec();
+        raw.extend_from_slice(&[0xAA, 0xBB]);
+        let spans = annotate(&decode(&raw));
+        assert!(spans.iter().all(|s| s.offset + s.len <= 130));
+        assert_eq!(at(&spans, 0).unwrap().label, "header");
+        assert_eq!(at(&spans, 127).unwrap().label, "checksum ✓");
+        assert!(at(&spans, 54).is_some());
+    }
+
+    #[test]
+    fn annotate_corrupt_descriptor_does_not_shift_dtd_labels() {
+        let mut raw = synthetic_base();
+        let dtd = crate::edid::testdata::DTD_1080P60;
+        raw[54..72].copy_from_slice(&[0, 0, 7, 0x10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        raw[72..90].copy_from_slice(&dtd);
+        crate::edid::testdata::fix_checksum(&mut raw);
+        let spans = annotate(&decode(&raw));
+        assert_eq!(at(&spans, 54).unwrap().label, "descriptor");
+        assert_eq!(at(&spans, 72).unwrap().label, "DTD 2 1920×1080 @ 60");
     }
 
     #[test]
