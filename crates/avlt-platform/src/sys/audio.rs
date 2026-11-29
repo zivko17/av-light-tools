@@ -15,14 +15,16 @@ pub fn audio_devices() -> Result<AudioReport> {
 
 #[cfg(windows)]
 mod imp {
-    use avlt_core::sys::model::{AudioDevice, AudioFlow, AudioReport};
+    use avlt_core::sys::model::{AudioDevice, AudioFlow, AudioFormat, AudioReport};
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
         DEVICE_STATE_ACTIVE, EDataFlow, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-        eCapture, eConsole, eRender,
+        PKEY_AudioEngine_DeviceFormat, eCapture, eConsole, eRender,
     };
-    use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToBSTR};
+    use windows::Win32::System::Com::StructuredStorage::{
+        PropVariantClear, PropVariantToBSTR, PropVariantToBuffer,
+    };
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
         CoUninitialize, STGM_READ,
@@ -56,6 +58,68 @@ mod imp {
         }
     }
 
+    const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+    /// Size of `WAVEFORMATEX` and of `WAVEFORMATEXTENSIBLE` (packed).
+    const WFX_LEN: usize = 18;
+    const WFX_EXT_LEN: usize = 40;
+
+    /// Shared-mode engine format from the endpoint's `PKEY_AudioEngine_DeviceFormat`
+    /// (a WAVEFORMATEX blob).
+    fn device_format(dev: &IMMDevice) -> Option<AudioFormat> {
+        // SAFETY: the PROPVARIANT returned by GetValue is owned here and cleared once;
+        // PropVariantToBuffer writes at most `cb` bytes into buffers of that size.
+        unsafe {
+            let store = dev.OpenPropertyStore(STGM_READ).ok()?;
+            let mut pv = store.GetValue(&PKEY_AudioEngine_DeviceFormat).ok()?;
+            let mut head = [0u8; WFX_LEN];
+            let ok = PropVariantToBuffer(&pv, head.as_mut_ptr().cast(), WFX_LEN as u32).is_ok();
+            let mut ext = [0u8; WFX_EXT_LEN];
+            let ext_ok =
+                ok && PropVariantToBuffer(&pv, ext.as_mut_ptr().cast(), WFX_EXT_LEN as u32).is_ok();
+            let _ = PropVariantClear(&mut pv);
+            ok.then(|| parse_format(&head, ext_ok.then_some(&ext)))?
+        }
+    }
+
+    /// Reads the little-endian WAVEFORMATEX fields; `ext` holds the full
+    /// WAVEFORMATEXTENSIBLE when the blob was long enough.
+    fn parse_format(head: &[u8; WFX_LEN], ext: Option<&[u8; WFX_EXT_LEN]>) -> Option<AudioFormat> {
+        let u16_at = |b: &[u8], i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+        let tag = u16_at(head, 0);
+        let channels = u16_at(head, 2);
+        let rate = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+        let mut bits = u16_at(head, 14);
+        if tag == WAVE_FORMAT_EXTENSIBLE
+            && let Some(e) = ext
+        {
+            // The container size is in wBitsPerSample; the real depth follows the header.
+            let valid = u16_at(e, WFX_LEN);
+            if valid != 0 {
+                bits = valid;
+            }
+        }
+        (rate != 0 && channels != 0).then_some(AudioFormat {
+            sample_rate_hz: rate,
+            bits,
+            channels,
+        })
+    }
+
+    fn endpoint_volume(dev: &IMMDevice) -> (Option<f64>, Option<bool>) {
+        // SAFETY: COM calls on a live endpoint; the interface is released on drop.
+        unsafe {
+            let Ok(v) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else {
+                return (None, None);
+            };
+            (
+                v.GetMasterVolumeLevelScalar()
+                    .ok()
+                    .map(|s| (f64::from(s) * 100.0).round()),
+                v.GetMute().ok().map(|b| b.as_bool()),
+            )
+        }
+    }
+
     fn endpoints(
         enumerator: &IMMDeviceEnumerator,
         flow: AudioFlow,
@@ -77,11 +141,15 @@ mod imp {
                     continue;
                 };
                 let id = device_id(&dev).unwrap_or_default();
+                let (volume_pct, muted) = endpoint_volume(&dev);
                 out.push(AudioDevice {
                     name: friendly_name(&dev).unwrap_or_else(|| "(unnamed device)".into()),
                     flow,
                     default: default_id.as_deref() == Some(id.as_str()),
                     id,
+                    format: device_format(&dev),
+                    volume_pct,
+                    muted,
                 });
             }
             Ok(out)

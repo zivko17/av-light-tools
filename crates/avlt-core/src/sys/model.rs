@@ -292,13 +292,29 @@ pub enum AudioFlow {
 }
 
 /// An active audio endpoint (Audio.ps1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AudioDevice {
     pub name: String,
     pub flow: AudioFlow,
     /// Default device of its direction (console role).
     pub default: bool,
     pub id: String,
+    /// Shared-mode engine format of the device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<AudioFormat>,
+    /// Master volume of this device, percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_pct: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+}
+
+/// Engine format of an audio endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AudioFormat {
+    pub sample_rate_hz: u32,
+    pub bits: u16,
+    pub channels: u16,
 }
 
 /// `sys audio` result.
@@ -436,6 +452,32 @@ pub struct SearchHit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_device_json_omits_missing_fields() {
+        let mut d = AudioDevice {
+            name: "Out".into(),
+            flow: AudioFlow::Playback,
+            default: true,
+            id: "x".into(),
+            format: None,
+            volume_pct: None,
+            muted: None,
+        };
+        let v = serde_json::to_value(&d).unwrap();
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["default", "flow", "id", "name"]);
+        d.format = Some(AudioFormat {
+            sample_rate_hz: 48000,
+            bits: 24,
+            channels: 2,
+        });
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["format"]["sample_rate_hz"], 48000);
+        assert_eq!(v["format"]["bits"], 24);
+        assert_eq!(v["format"]["channels"], 2);
+    }
 
     fn sample_telemetry(cpu_per_core: Vec<f64>) -> Telemetry {
         Telemetry {

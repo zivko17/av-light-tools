@@ -249,6 +249,9 @@ pub fn feeds() -> Feeds {
         flow,
         default,
         id: String::new(),
+        format: None,
+        volume_pct: None,
+        muted: None,
     };
     f.audio = Slot::Ready(AudioReport {
         playback: vec![
