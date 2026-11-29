@@ -1,5 +1,5 @@
 //! What surrounds the screens: header (tabs, host, user, clock), footer (keys or a notice),
-//! the `?` help, the size warning and the placeholder of tabs not built yet.
+//! the `?` help and the size warning.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Margin, Rect};
@@ -225,34 +225,5 @@ pub fn render_size_warning(f: &mut Frame, area: Rect) {
         )),
     ];
     let inner = area.centered_vertically(Constraint::Length(2));
-    f.render_widget(Paragraph::new(lines).centered(), inner);
-}
-
-/// The panel of a tab whose screen is not built yet: where to go meanwhile.
-pub fn render_placeholder(f: &mut Frame, body: Rect, tab: Tab) {
-    let mut lines = vec![
-        Line::from(Span::styled(
-            "Coming soon in the terminal UI.",
-            Style::new().fg(FG).bold(),
-        )),
-        Line::from(vec![
-            Span::styled("Use ", Style::new().fg(DIM)),
-            Span::styled("avlt gui", Style::new().fg(CYAN)),
-            Span::styled(" for now.", Style::new().fg(DIM)),
-        ]),
-        Line::default(),
-        Line::from(Span::styled("From the command line:", Style::new().fg(DIM))),
-    ];
-    lines.push(Line::from(Span::styled(
-        tab.cli_hint().join(" / "),
-        Style::new().fg(CYAN),
-    )));
-    let h = u16::try_from(lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_add(2);
-    let area = body.centered(Constraint::Length(64), Constraint::Length(h));
-    let block = panel(&tab.title().to_uppercase(), tab.color(), None);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
     f.render_widget(Paragraph::new(lines).centered(), inner);
 }

@@ -8,6 +8,7 @@ pub mod network;
 pub mod scan;
 pub mod services;
 pub mod system;
+pub mod tools;
 pub mod video;
 
 #[cfg(test)]

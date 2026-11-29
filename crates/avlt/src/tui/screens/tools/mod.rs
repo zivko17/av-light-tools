@@ -1,0 +1,419 @@
+//! Tab 8: the tools, in a side list grouped as Calc (the 14 calculators), Media, NDI
+//! and Utilities, and the chosen tool beside it.
+//!
+//! A calculator is a form (left) and its result (right; below the form under
+//! [`FULL_COLS`]), recalculated on every change ([`calc`]). The Media, NDI and
+//! Utilities tools come in the next tasks; until then they say where to go meanwhile.
+//!
+//! Focus: the list, or the calculator's form. `Enter` (or `→`/`Tab`) on the list edits
+//! the form; `Esc` goes back. While the form has the focus it takes every key but `Esc`
+//! (global keys type into its fields), and `PgUp`/`PgDn` still scroll the result.
+//! Nothing here runs a job.
+
+pub mod calc;
+
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Constraint, Layout, Margin, Position, Rect};
+use ratatui::style::Style;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::Paragraph;
+
+use self::calc::{CalcKind, CalcPane};
+use super::{dim_line, focused, s};
+use crate::tui::app::{Cx, Effect, Notice};
+use crate::tui::screen::Screen;
+use crate::tui::theme::{CYAN, DIM, FG, FULL_COLS, MAGENTA, SEL};
+use crate::tui::widgets::{FormOutcome, panel};
+
+/// Everything the Tools tab offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Calc(CalcKind),
+    Media,
+    Ndi,
+    Backup,
+    Search,
+    Weather,
+    Timer,
+}
+
+/// The groups of the side list, in order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolGroup {
+    Calc,
+    Media,
+    Ndi,
+    Utilities,
+}
+
+impl ToolGroup {
+    pub fn title(self) -> &'static str {
+        match self {
+            ToolGroup::Calc => "Calc",
+            ToolGroup::Media => "Media",
+            ToolGroup::Ndi => "NDI",
+            ToolGroup::Utilities => "Utilities",
+        }
+    }
+}
+
+impl Tool {
+    /// The side list, in order.
+    pub const ALL: [Tool; 20] = [
+        Tool::Calc(CalcKind::Subnet),
+        Tool::Calc(CalcKind::Screen),
+        Tool::Calc(CalcKind::Ledwall),
+        Tool::Calc(CalcKind::Bitrate),
+        Tool::Calc(CalcKind::Avoip),
+        Tool::Calc(CalcKind::Projector),
+        Tool::Calc(CalcKind::Pixelpitch),
+        Tool::Calc(CalcKind::Brightness),
+        Tool::Calc(CalcKind::Viewangle),
+        Tool::Calc(CalcKind::Camera),
+        Tool::Calc(CalcKind::Audiobw),
+        Tool::Calc(CalcKind::Speaker),
+        Tool::Calc(CalcKind::Cable),
+        Tool::Calc(CalcKind::Dsp),
+        Tool::Media,
+        Tool::Ndi,
+        Tool::Backup,
+        Tool::Search,
+        Tool::Weather,
+        Tool::Timer,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Tool::Calc(k) => k.title(),
+            Tool::Media => "Media jobs",
+            Tool::Ndi => "NDI tools",
+            Tool::Backup => "Backup",
+            Tool::Search => "Search",
+            Tool::Weather => "Weather",
+            Tool::Timer => "Timer",
+        }
+    }
+
+    pub fn group(self) -> ToolGroup {
+        match self {
+            Tool::Calc(_) => ToolGroup::Calc,
+            Tool::Media => ToolGroup::Media,
+            Tool::Ndi => ToolGroup::Ndi,
+            Tool::Backup | Tool::Search | Tool::Weather | Tool::Timer => ToolGroup::Utilities,
+        }
+    }
+
+    /// The CLI commands that do what a tool not built yet will do.
+    fn cli_hint(self) -> &'static str {
+        match self {
+            Tool::Calc(_) => "avlt calc --help",
+            Tool::Media => "avlt media --help",
+            Tool::Ndi => "avlt ndi --help",
+            Tool::Backup => "avlt util backup --help",
+            Tool::Search => "avlt util search --help",
+            Tool::Weather => "avlt util weather --help",
+            Tool::Timer => "avlt util timer --help",
+        }
+    }
+}
+
+/// What has the focus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ToolsFocus {
+    #[default]
+    List,
+    /// The calculator's form.
+    Form,
+}
+
+/// The Tools tab's state: the side list and a calculator per kind (each keeps its
+/// values while another one is shown).
+pub struct ToolsScreen {
+    /// Index into [`Tool::ALL`].
+    sel: usize,
+    focus: ToolsFocus,
+    calcs: Vec<CalcPane>,
+    /// The first line of the side list shown.
+    list_offset: usize,
+    /// Where the side list was drawn, and the tool of each visible row.
+    list_area: Rect,
+    list_rows: Vec<(Rect, usize)>,
+    /// Where the tool was drawn (for clicks on the form).
+    body_area: Rect,
+}
+
+impl Default for ToolsScreen {
+    fn default() -> Self {
+        ToolsScreen {
+            sel: 0,
+            focus: ToolsFocus::List,
+            calcs: CalcKind::ALL.into_iter().map(CalcPane::new).collect(),
+            list_offset: 0,
+            list_area: Rect::default(),
+            list_rows: Vec::new(),
+            body_area: Rect::default(),
+        }
+    }
+}
+
+const LIST_KEYS: &[(&str, &str)] = &[
+    ("↑↓", "tool"),
+    ("Enter", "edit"),
+    ("c", "copy result"),
+    ("PgUp/PgDn", "scroll"),
+];
+const FORM_KEYS: &[(&str, &str)] = &[
+    ("Esc", "list"),
+    ("Tab ↑↓", "field"),
+    ("←→", "choice"),
+    ("Space", "toggle"),
+    ("PgUp/PgDn", "scroll"),
+];
+const PLACEHOLDER_KEYS: &[(&str, &str)] = &[("↑↓", "tool")];
+
+impl Screen for ToolsScreen {
+    fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
+        match (self.focus, self.tool()) {
+            (ToolsFocus::Form, Tool::Calc(_)) => FORM_KEYS,
+            (_, Tool::Calc(_)) => LIST_KEYS,
+            _ => PLACEHOLDER_KEYS,
+        }
+    }
+
+    /// The form takes every key while it has the focus.
+    fn text_focus(&self) -> bool {
+        self.focus == ToolsFocus::Form && self.calc().is_some_and(|c| c.form.text_focus())
+    }
+}
+
+impl ToolsScreen {
+    /// The tool selected in the list.
+    pub fn tool(&self) -> Tool {
+        Tool::ALL.get(self.sel).copied().unwrap_or(Tool::ALL[0])
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn focus(&self) -> ToolsFocus {
+        self.focus
+    }
+
+    /// The calculator shown, if the tool is one.
+    pub fn calc(&self) -> Option<&CalcPane> {
+        match self.tool() {
+            Tool::Calc(k) => self.calcs.iter().find(|c| c.kind == k),
+            _ => None,
+        }
+    }
+
+    fn calc_mut(&mut self) -> Option<&mut CalcPane> {
+        match self.tool() {
+            Tool::Calc(k) => self.calcs.iter_mut().find(|c| c.kind == k),
+            _ => None,
+        }
+    }
+
+    /// The calculator of `kind` (tests).
+    #[cfg(test)]
+    pub(crate) fn calc_of(&mut self, kind: CalcKind) -> &mut CalcPane {
+        let i = CalcKind::ALL.iter().position(|&k| k == kind).unwrap_or(0);
+        &mut self.calcs[i]
+    }
+
+    /// Shows `tool` (the palette, other screens). A calculator opens with its form
+    /// focused, ready to type; the others with the list focused.
+    pub fn open(&mut self, tool: Tool) {
+        self.sel = Tool::ALL.iter().position(|&t| t == tool).unwrap_or(0);
+        self.focus = match tool {
+            Tool::Calc(_) => ToolsFocus::Form,
+            _ => ToolsFocus::List,
+        };
+    }
+
+    /// Moves the list's selection by `delta`, stopping at the ends.
+    fn select_by(&mut self, delta: isize) {
+        let last = Tool::ALL.len() - 1;
+        self.sel = self.sel.saturating_add_signed(delta).min(last);
+    }
+
+    pub fn handle(&mut self, key: KeyEvent, cx: &mut Cx) {
+        if self.focus == ToolsFocus::Form {
+            if let Some(c) = self.calc_mut() {
+                if c.form_key(key) != FormOutcome::Ignored {
+                    return;
+                }
+                match key.code {
+                    KeyCode::Esc => self.focus = ToolsFocus::List,
+                    KeyCode::PageUp | KeyCode::PageDown => {
+                        c.scroll_key(key);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            self.focus = ToolsFocus::List;
+        }
+        let is_calc = self.calc().is_some();
+        match key.code {
+            KeyCode::Up => self.select_by(-1),
+            KeyCode::Down => self.select_by(1),
+            KeyCode::Home => self.sel = 0,
+            KeyCode::End => self.sel = Tool::ALL.len() - 1,
+            KeyCode::Enter | KeyCode::Right | KeyCode::Tab if is_calc => {
+                self.focus = ToolsFocus::Form;
+            }
+            KeyCode::PageUp | KeyCode::PageDown => {
+                if let Some(c) = self.calc_mut() {
+                    c.scroll_key(key);
+                }
+            }
+            KeyCode::Char('c') => self.copy(cx),
+            _ => {}
+        }
+    }
+
+    /// `c`: the result as text; while the input has an error, a notice says so.
+    fn copy(&self, cx: &mut Cx) {
+        let Some(c) = self.calc() else {
+            return;
+        };
+        match c.copy_text() {
+            Some(text) => cx.effects.push(Effect::Copy(text)),
+            None => {
+                cx.notice = Some(Notice {
+                    text: "Nothing to copy: fix the input first".to_string(),
+                    level: None,
+                });
+            }
+        }
+    }
+
+    /// A click on a list row selects it (and focuses the list); a click on the form
+    /// focuses it and the field. The wheel moves the list, or scrolls the result.
+    pub fn on_mouse(&mut self, m: MouseEvent) {
+        let at = Position::new(m.column, m.row);
+        if self.list_area.contains(at) {
+            match m.kind {
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some(&(_, i)) = self.list_rows.iter().find(|(r, _)| r.contains(at)) {
+                        self.sel = i;
+                        self.focus = ToolsFocus::List;
+                    }
+                }
+                MouseEventKind::ScrollDown => self.select_by(1),
+                MouseEventKind::ScrollUp => self.select_by(-1),
+                _ => {}
+            }
+            return;
+        }
+        if !self.body_area.contains(at) {
+            return;
+        }
+        let click = m.kind == MouseEventKind::Down(MouseButton::Left);
+        if let Some(c) = self.calc_mut()
+            && c.on_mouse(m)
+            && click
+        {
+            self.focus = ToolsFocus::Form;
+        }
+    }
+
+    /// Draws the side list and the tool. From [`FULL_COLS`] the form and the result
+    /// are side by side; below, the result goes under the form.
+    pub fn render(&mut self, f: &mut Frame, area: Rect) {
+        let wide = area.width >= FULL_COLS;
+        let list_w = if wide { 24 } else { 22 };
+        let [list, body] =
+            Layout::horizontal([Constraint::Length(list_w), Constraint::Fill(1)]).areas(area);
+        self.render_list(f, list);
+        self.body_area = body;
+        let form_focus = self.focus == ToolsFocus::Form;
+        let tool = self.tool();
+        match self.calc_mut() {
+            Some(c) => c.render(f, body, form_focus, !wide),
+            None => render_placeholder(f, body, tool),
+        }
+    }
+
+    fn render_list(&mut self, f: &mut Frame, area: Rect) {
+        let blk = focused(panel("TOOLS", CYAN, None), self.focus == ToolsFocus::List);
+        let inner = blk.inner(area).inner(Margin::new(1, 0));
+        f.render_widget(blk, area);
+        self.list_area = area;
+        self.list_rows.clear();
+        // One line per group title and per tool; `None` is a title.
+        let mut lines: Vec<(Option<usize>, Line<'static>)> = Vec::new();
+        let mut group = None;
+        for (i, t) in Tool::ALL.iter().enumerate() {
+            if group != Some(t.group()) {
+                group = Some(t.group());
+                lines.push((
+                    None,
+                    Line::from(Span::styled(
+                        t.group().title().to_uppercase(),
+                        Style::new().fg(MAGENTA).bold(),
+                    )),
+                ));
+            }
+            let here = i == self.sel;
+            let style = if here {
+                Style::new().fg(FG).bg(SEL).bold()
+            } else {
+                Style::new().fg(DIM)
+            };
+            let marker = if here { "▸ " } else { "  " };
+            let w = usize::from(inner.width.saturating_sub(2));
+            lines.push((
+                Some(i),
+                Line::from(vec![
+                    Span::styled(marker, Style::new().fg(CYAN)),
+                    Span::styled(format!("{:<w$}", t.title()), style),
+                ]),
+            ));
+        }
+        let height = usize::from(inner.height);
+        let sel_line = lines
+            .iter()
+            .position(|(i, _)| *i == Some(self.sel))
+            .unwrap_or(0);
+        // The group title of the first tool stays visible at the top.
+        if sel_line < self.list_offset + 1 {
+            self.list_offset = sel_line.saturating_sub(1);
+        } else if height > 0 && sel_line >= self.list_offset + height {
+            self.list_offset = sel_line + 1 - height;
+        }
+        self.list_offset = self
+            .list_offset
+            .min(lines.len().saturating_sub(height.max(1)));
+        for (row, (tool, line)) in lines
+            .into_iter()
+            .skip(self.list_offset)
+            .take(height)
+            .enumerate()
+        {
+            let y = inner.y + u16::try_from(row).unwrap_or(0);
+            let at = Rect::new(inner.x, y, inner.width, 1);
+            if let Some(i) = tool {
+                self.list_rows.push((at, i));
+            }
+            f.render_widget(Paragraph::new(line), at);
+        }
+    }
+}
+
+/// A tool whose screen is not built yet: where to go meanwhile.
+fn render_placeholder(f: &mut Frame, area: Rect, tool: Tool) {
+    let blk = panel(&tool.title().to_uppercase(), MAGENTA, None);
+    let inner = blk.inner(area).inner(Margin::new(1, 0));
+    f.render_widget(blk, area);
+    let lines = vec![
+        Line::from(Span::styled(
+            "Coming soon in the terminal UI.",
+            Style::new().fg(FG).bold(),
+        )),
+        Line::default(),
+        dim_line("From the command line:"),
+        Line::from(s(tool.cli_hint(), CYAN)),
+    ];
+    f.render_widget(Paragraph::new(lines), inner);
+}

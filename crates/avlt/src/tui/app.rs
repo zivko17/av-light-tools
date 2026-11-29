@@ -22,13 +22,14 @@ use super::chrome;
 use super::event::Event;
 use super::feeds::Feeds;
 use super::palette::{Action, Entry, Palette, Target};
-use super::screen::{Placeholder, Screen};
+use super::screen::Screen;
 use super::screens::audio::AudioScreen;
 use super::screens::edid::EdidScreen;
 use super::screens::home::{HomePanel, HomeScreen};
 use super::screens::network::{NetPane, NetworkScreen};
 use super::screens::scan::{ScanScreen, ScanState, start_scan};
 use super::screens::system::SystemScreen;
+use super::screens::tools::ToolsScreen;
 use super::screens::video::{VideoPane, VideoScreen};
 use super::theme::{AMBER, BG, BLUE, CYAN, DIM, FG, GREEN, MAGENTA, MIN_SIZE, graph_marker};
 use super::widgets::Confirm;
@@ -96,20 +97,6 @@ impl Tab {
             Tab::Video | Tab::Edid => AMBER,
         }
     }
-
-    /// The CLI commands that cover the tab until its screen exists.
-    pub fn cli_hint(self) -> &'static [&'static str] {
-        match self {
-            Tab::Home => &["avlt --help"],
-            Tab::Network => &["avlt net --help"],
-            Tab::Scan => &["avlt net scan"],
-            Tab::System => &["avlt sys --help"],
-            Tab::Audio => &["avlt sys audio"],
-            Tab::Video => &["avlt sys monitors", "avlt ndi --help"],
-            Tab::Edid => &["avlt edid --help"],
-            Tab::Tools => &["avlt calc --help", "avlt media --help", "avlt util --help"],
-        }
-    }
 }
 
 /// Something only the main loop can do (I/O, leaving the loop).
@@ -161,6 +148,7 @@ pub struct App {
     audio: AudioScreen,
     video: VideoScreen,
     edid: EdidScreen,
+    tools: ToolsScreen,
     /// The last draw was below [`MIN_SIZE`]: only the size warning is visible.
     too_small: bool,
     notice: Option<(Notice, Instant)>,
@@ -203,6 +191,7 @@ impl App {
             audio: AudioScreen::default(),
             video: VideoScreen::default(),
             edid: EdidScreen::default(),
+            tools: ToolsScreen::default(),
             too_small: false,
             notice: None,
             tab_areas: Vec::new(),
@@ -240,7 +229,7 @@ impl App {
         self.help = false;
     }
 
-    /// The screen of `tab`; tabs without one yet are placeholders.
+    /// The screen of `tab`.
     fn screen_of(&self, tab: Tab) -> &dyn Screen {
         match tab {
             Tab::Home => &self.home,
@@ -250,7 +239,7 @@ impl App {
             Tab::Audio => &self.audio,
             Tab::Video => &self.video,
             Tab::Edid => &self.edid,
-            Tab::Tools => &Placeholder,
+            Tab::Tools => &self.tools,
         }
     }
 
@@ -303,6 +292,12 @@ impl App {
     #[cfg(test)]
     pub(crate) fn video_mut(&mut self) -> &mut VideoScreen {
         &mut self.video
+    }
+
+    /// The Tools screen.
+    #[cfg(test)]
+    pub(crate) fn tools(&self) -> &ToolsScreen {
+        &self.tools
     }
 
     /// The Scan screen.
@@ -477,7 +472,7 @@ impl App {
         }
     }
 
-    /// A key for the active screen, with a [`Cx`]. The placeholders take none.
+    /// A key for the active screen, with a [`Cx`].
     fn screen_key(&mut self, k: KeyEvent, fx: &mut Vec<Effect>) {
         let mut cx = Cx {
             runner: &self.runner,
@@ -494,7 +489,7 @@ impl App {
             Tab::Audio => self.audio.handle(k, &self.feeds, &mut cx),
             Tab::Video => self.video.handle(k, &self.feeds, &mut cx),
             Tab::Edid => self.edid.handle(k, &self.feeds, &mut cx),
-            Tab::Tools => {}
+            Tab::Tools => self.tools.handle(k, &mut cx),
         }
         let Cx {
             effects, notice, ..
@@ -570,9 +565,13 @@ impl App {
     }
 
     /// Goes where a palette entry points.
-    fn go_to(&mut self, target: Target, fx: &mut Vec<Effect>) {
+    pub(crate) fn go_to(&mut self, target: Target, fx: &mut Vec<Effect>) {
         match target {
             Target::Tab(tab) => self.set_tab(tab),
+            Target::Tool(tool) => {
+                self.set_tab(Tab::Tools);
+                self.tools.open(tool);
+            }
             Target::Host(ip) => {
                 self.set_tab(Tab::Scan);
                 self.scan.select_ip(ip, &mut self.scan_state);
@@ -648,7 +647,7 @@ impl App {
                 return self.set_tab(tab);
             }
         }
-        // The active screen; the placeholders have nothing to click.
+        // The active screen.
         match self.tab {
             Tab::Home => self.home.on_mouse(m),
             Tab::Network => {
@@ -705,7 +704,7 @@ impl App {
                 self.finish(effects, notice, fx);
             }
             Tab::Edid => self.edid.on_mouse(m, &self.feeds),
-            _ => {}
+            Tab::Tools => self.tools.on_mouse(m),
         }
     }
 
@@ -740,7 +739,7 @@ impl App {
             Tab::Audio => self.audio.render(f, body, &self.feeds),
             Tab::Video => self.video.render(f, body, &self.feeds),
             Tab::Edid => self.edid.render(f, body, &self.feeds),
-            _ => chrome::render_placeholder(f, body, self.tab),
+            Tab::Tools => self.tools.render(f, body),
         }
         let keys = self.screen().screen_keys();
         chrome::render_footer(f, footer, self.current_notice(), keys, self.help);
@@ -867,13 +866,22 @@ mod tests {
     }
 
     #[test]
-    fn placeholder_shows_cli_hint() {
+    fn tools_tab_renders() {
         let mut a = app();
         a.handle(key('8'));
         assert_eq!(a.tab(), Tab::Tools);
         let s = draw(&mut a, 170, 48);
-        assert!(s.contains("avlt calc --help"), "{s}");
-        assert!(s.contains("Coming soon in the terminal UI."), "{s}");
+        for want in [
+            "TOOLS",
+            "CALC",
+            "MEDIA",
+            "UTILITIES",
+            "IPv4 subnet",
+            "RESULT",
+        ] {
+            assert!(s.contains(want), "missing {want:?}\n{s}");
+        }
+        assert!(!s.contains("Coming soon"), "{s}");
     }
 
     #[test]
@@ -1603,10 +1611,12 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
     }
 
     #[test]
-    fn placeholders_have_no_keys() {
+    fn every_tab_has_keys() {
         let mut a = app();
-        a.handle(key('8'));
-        assert!(a.screen().screen_keys().is_empty());
+        for tab in Tab::ALL {
+            a.set_tab(tab);
+            assert!(!a.screen().screen_keys().is_empty(), "{tab:?}");
+        }
         a.handle(key('?'));
         let s = draw(&mut a, 170, 48);
         assert!(s.contains("1-8"), "the help still lists the tab keys");

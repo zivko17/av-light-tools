@@ -13,7 +13,7 @@ use super::input::{InputOutcome, TextInput};
 use crate::tui::theme::{CYAN, DIM, FG, GREEN, RAISED, RED, SEL};
 
 /// Width of a field's value box (less when the area is narrower).
-const VALUE_W: u16 = 24;
+pub const VALUE_W: u16 = 24;
 /// The focus marker before the labels (`▸ `).
 const MARKER_W: u16 = 2;
 /// Space between the label column and the values.

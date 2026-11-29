@@ -12,6 +12,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 
 use super::app::Tab;
+use super::screens::tools::Tool;
+use super::screens::tools::calc::CalcKind;
 use super::theme::{AMBER, BG, BLUE, BORDER, CYAN, DIM, FAINT, FG, GREEN, MAGENTA, RAISED, SEL};
 use super::widgets::{InputOutcome, ListState, TextInput};
 
@@ -42,6 +44,8 @@ pub enum Action {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Tab(Tab),
+    /// A tool of tab 8 (a calculator, Media, a utility): Tools with it shown.
+    Tool(Tool),
     /// A scanned host: Scan with it selected.
     Host(Ipv4Addr),
     /// A display by index: EDID with it selected.
@@ -62,9 +66,11 @@ pub struct Entry {
 
 /// Whether two entries are the same command for "Recent": by target, since a host's or
 /// display's title and detail change as more is known about it; tab targets are shared
-/// by a tab and its CLI commands, so those also compare titles.
+/// by a tab and its CLI commands (and tool targets by several commands, like the `media`
+/// ones), so those also compare titles.
 fn same_entry(a: &Entry, b: &Entry) -> bool {
-    a.target == b.target && (!matches!(a.target, Target::Tab(_)) || a.title == b.title)
+    a.target == b.target
+        && (!matches!(a.target, Target::Tab(_) | Target::Tool(_)) || a.title == b.title)
 }
 
 /// Scores how well `query` matches `text`, ignoring case; `None` unless every char of
@@ -136,6 +142,22 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
     Some((score, idx))
 }
 
+/// Where `avlt <group> <sub>` goes: the calculators, `media` and the `util` commands to
+/// their tool of tab 8, the rest to `tab`.
+fn cli_target(group: &str, sub: &str, tab: Tab) -> Target {
+    match (group, sub) {
+        ("calc", sub) => {
+            CalcKind::from_cli_name(sub).map_or(Target::Tab(tab), |k| Target::Tool(Tool::Calc(k)))
+        }
+        ("media", _) => Target::Tool(Tool::Media),
+        ("util", "backup") => Target::Tool(Tool::Backup),
+        ("util", "search") => Target::Tool(Tool::Search),
+        ("util", "weather") => Target::Tool(Tool::Weather),
+        ("util", "timer") => Target::Tool(Tool::Timer),
+        _ => Target::Tab(tab),
+    }
+}
+
 /// The tab that covers a CLI group, and the group's name as a static string.
 fn cli_group(name: &str) -> Option<(&'static str, Tab)> {
     Some(match name {
@@ -174,7 +196,7 @@ fn base_entries() -> Vec<Entry> {
                 group: name,
                 title: format!("{name} {}", sub.get_name()),
                 detail: sub.get_about().map(ToString::to_string).unwrap_or_default(),
-                target: Target::Tab(tab),
+                target: cli_target(name, sub.get_name(), tab),
             });
         }
     }
@@ -604,7 +626,7 @@ mod tests {
         assert_eq!(e.title, "calc subnet");
         assert_eq!(e.detail, "IPv4 subnet calculator (CIDR)");
         assert_eq!(e.group, "calc");
-        assert_eq!(e.target, Target::Tab(Tab::Tools));
+        assert_eq!(e.target, Target::Tool(Tool::Calc(CalcKind::Subnet)));
     }
 
     #[test]

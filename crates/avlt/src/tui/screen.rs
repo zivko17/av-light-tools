@@ -27,12 +27,3 @@ pub trait Screen {
         false
     }
 }
-
-/// A tab whose screen is not built yet: no entries and no keys of its own.
-pub struct Placeholder;
-
-impl Screen for Placeholder {
-    fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
-        &[]
-    }
-}

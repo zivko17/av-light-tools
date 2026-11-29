@@ -16,13 +16,13 @@ mod tabs;
 
 pub use bar::bar;
 pub use dialog::Confirm;
-pub use form::{Field, FieldKind, Form, FormOutcome};
+pub use form::{Field, FieldKind, Form, FormOutcome, VALUE_W};
 pub use history::History;
 pub use input::{InputOutcome, TextInput};
 pub use list::ListState;
 pub use panel::panel;
 pub use progress::progress_line;
-pub use rows::render_rows;
+pub use rows::{render_rows, rows_lines};
 pub use scroll_text::ScrollText;
 pub use tabs::SubTabs;
 
