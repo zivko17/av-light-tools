@@ -285,6 +285,21 @@ mod tests {
         assert_eq!(int("-1"), Err("must be at least 1".to_string()));
         assert_eq!(int("2.5"), Err("not a whole number".to_string()));
         assert_eq!(int("99999999999"), Err("too large".to_string()));
+        // No thousands separators or exponents: never silently 1.
+        for v in ["1,000", "1.000", "1e3"] {
+            assert_eq!(int(v), Err("not a whole number".to_string()), "{v}");
+        }
+        assert_eq!(int("-0"), Err("must be at least 1".to_string()));
+        assert_eq!(int("4294967296"), Err("too large".to_string()));
+        assert_eq!(int("4294967295"), Ok(u32::MAX));
+        assert_eq!(int(" 7 "), Ok(7));
+        let no_min = |v: &str| Form::new(vec![Field::int("N", "", None).with_value(v)]).int(0);
+        assert_eq!(no_min("-3"), Err("not a whole number".to_string()));
+        assert_eq!(no_min("0"), Ok(0));
+        // Numbers: one decimal mark at most.
+        for v in ["1,000.5", "1.000,5", "1,2,3"] {
+            assert_eq!(set(v), Err("not a number".to_string()), "{v}");
+        }
         // Wrong kind or index: an error, no panic.
         assert!(f.number(0).is_err() && f.int(9).is_err());
         assert_eq!(f.text(9), "");
@@ -325,6 +340,56 @@ mod tests {
         assert_eq!(f.fields[2].error, None);
         let s = draw_with(60, 12, |fr| f.render(fr, fr.area()));
         assert!(!s.contains("must be positive"), "{s}");
+    }
+
+    #[test]
+    fn form_choice_clamps() {
+        let mut f = Form::new(vec![
+            Field::choice("Mode", vec!["A", "B"]),
+            Field::choice("Empty", vec![]),
+        ]);
+        if let FieldKind::Choice { selected, .. } = &mut f.fields[0].kind {
+            *selected = 9;
+        }
+        assert_eq!(f.choice(0), 1);
+        assert_eq!(f.choice(1), 0);
+    }
+
+    #[test]
+    fn form_scrolls_to_focus() {
+        const LABELS: [&str; 25] = [
+            "F00", "F01", "F02", "F03", "F04", "F05", "F06", "F07", "F08", "F09", "F10", "F11",
+            "F12", "F13", "F14", "F15", "F16", "F17", "F18", "F19", "F20", "F21", "F22", "F23",
+            "F24",
+        ];
+        let mut f = Form::new(LABELS.iter().map(|l| Field::text(l)).collect());
+        f.set_error(24, Some("required".to_string()));
+        let s = draw_with(40, 10, |fr| f.render(fr, fr.area()));
+        assert!(
+            s.contains("F00") && s.contains("↓ more") && !s.contains("↑ more"),
+            "{s}"
+        );
+        assert!(!s.contains("F24"), "{s}");
+        // Tab back from the first: the last field, its error included.
+        assert_eq!(f.handle(key(KeyCode::BackTab)), FormOutcome::Changed);
+        assert_eq!(f.focus, 24);
+        let s = draw_with(40, 10, |fr| f.render(fr, fr.area()));
+        assert!(s.contains("▸ F24") && s.contains("required"), "{s}");
+        assert!(s.contains("↑ more") && !s.contains("↓ more"), "{s}");
+        assert!(!s.contains("F00"), "{s}");
+        // Clicks follow the scroll.
+        let (x, y) = find(&s, "F20").unwrap();
+        assert!(f.on_mouse(click(x, y)));
+        assert_eq!(f.focus, 20);
+        // Back to the top with Tab: the first field shows again.
+        f.handle(key(KeyCode::Tab));
+        f.handle(key(KeyCode::Tab));
+        f.handle(key(KeyCode::Tab));
+        f.handle(key(KeyCode::Tab));
+        f.handle(key(KeyCode::Tab));
+        assert_eq!(f.focus, 0);
+        let s = draw_with(40, 10, |fr| f.render(fr, fr.area()));
+        assert!(s.contains("▸ F00") && !s.contains("↑ more"), "{s}");
     }
 
     #[test]

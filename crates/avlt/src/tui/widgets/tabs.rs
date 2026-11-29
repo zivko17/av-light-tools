@@ -33,6 +33,9 @@ impl SubTabs {
 
     /// `←`/`[` select the previous tab and `→`/`]` the next, wrapping at the ends; `true`
     /// when the selection changed. Keys with `Ctrl` or `Alt` are not for the tabs.
+    ///
+    /// Screens with a focused [`super::Form`] offer it the key first and call this only
+    /// when the form returns `Ignored` (`←`/`→` change a choice or move a text cursor).
     pub fn handle(&mut self, key: KeyEvent) -> bool {
         if key
             .modifiers

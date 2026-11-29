@@ -136,6 +136,9 @@ pub struct Form {
     pub focus: usize,
     /// Where each field's row was drawn, for clicks (empty when it did not fit).
     rows: Vec<Rect>,
+    /// The first line shown (fields and their error lines), so the focused field stays
+    /// visible in a short area.
+    scroll: usize,
 }
 
 impl Form {
@@ -145,12 +148,15 @@ impl Form {
             fields,
             focus: 0,
             rows: Vec::new(),
+            scroll: 0,
         }
     }
 
     /// A form takes every key while it has the screen's focus, so the app's global keys
-    /// (`1`–`8`, `q`, `?`, `r`) type into it instead: screens report `text_focus()` as
-    /// `form_focused && form.text_focus()`. `true` whenever there is a field.
+    /// (`1`–`8`, `q`, `?`, `r`) type into it instead. The form cannot know whether the
+    /// screen focused it: screens report `text_focus()` as `form_focused &&
+    /// form.text_focus()`, and offer keys to a focused form before their [`super::SubTabs`]
+    /// (`←`/`→`/`[`/`]` belong to the field then). `true` whenever there is a field.
     pub fn text_focus(&self) -> bool {
         !self.fields.is_empty()
     }
@@ -235,10 +241,20 @@ impl Form {
 
     /// Field `i` as a number: `Err("required")` when empty, `Err("not a number")` when it
     /// does not parse (or is not finite), `Err("must be at least {min}")` below `min`.
-    /// A decimal comma is accepted (`2,5` is 2.5); blanks around the value are ignored.
+    /// A decimal comma is accepted (`2,5` is 2.5); more than one `,`/`.` (thousands
+    /// separators) is `Err("not a number")`. Blanks around the value are ignored.
     pub fn number(&self, i: usize) -> Result<f64, String> {
         match self.fields.get(i).map(|f| &f.kind) {
             Some(FieldKind::Number { input, min }) => {
+                let seps = input
+                    .value()
+                    .chars()
+                    .filter(|c| matches!(c, ',' | '.'))
+                    .count();
+                if seps > 1 {
+                    // `1,000.5`, `1.000,5`, `1,2,3`: thousands separators are not read.
+                    return Err("not a number".to_string());
+                }
                 let v = parse_number(input.value())?;
                 match min {
                     Some(m) if v < *m => Err(format!("must be at least {m}")),
@@ -249,23 +265,20 @@ impl Form {
         }
     }
 
-    /// Field `i` as a whole number: the errors of [`Form::number`], plus
-    /// `Err("not a whole number")` and `Err("too large")` (over `u32::MAX`). Without a
-    /// `min`, negatives give `Err("must be at least 0")`.
+    /// Field `i` as a whole number, digits only (blanks around them ignored):
+    /// - `Err("required")` when empty;
+    /// - `Err("not a whole number")` for a decimal, a `,`/`.` (so `1,000` is never read as
+    ///   1) or an exponent (`1e3`), and for a negative without a `min`;
+    /// - `Err("must be at least {min}")` below `min`, negatives (`-0` too) included;
+    /// - `Err("too large")` over `u32::MAX`;
+    /// - `Err("not a number")` for anything else.
     pub fn int(&self, i: usize) -> Result<u32, String> {
         match self.fields.get(i).map(|f| &f.kind) {
             Some(FieldKind::Int { input, min }) => {
-                let v = parse_number(input.value())?;
-                let min = min.unwrap_or(0);
-                if v.fract() != 0.0 {
-                    Err("not a whole number".to_string())
-                } else if v < f64::from(min) {
-                    Err(format!("must be at least {min}"))
-                } else if v > f64::from(u32::MAX) {
-                    Err("too large".to_string())
-                } else {
-                    // A whole number in min..=u32::MAX after the checks above.
-                    Ok(v as u32)
+                let v = parse_int(input.value(), *min)?;
+                match min {
+                    Some(m) if v < *m => Err(format!("must be at least {m}")),
+                    _ => Ok(v),
                 }
             }
             _ => Err(format!("field {i} is not an int field")),
@@ -281,10 +294,13 @@ impl Form {
             .map_or("", TextInput::value)
     }
 
-    /// The selected option of choice field `i`; 0 for other kinds or a bad index.
+    /// The selected option of choice field `i`, at most the last option; 0 for an empty
+    /// choice, other kinds or a bad index.
     pub fn choice(&self, i: usize) -> usize {
         match self.fields.get(i).map(|f| &f.kind) {
-            Some(FieldKind::Choice { selected, .. }) => *selected,
+            Some(FieldKind::Choice { options, selected }) => {
+                (*selected).min(options.len().saturating_sub(1))
+            }
             _ => 0,
         }
     }
@@ -325,9 +341,37 @@ impl Form {
     /// with an error has its label in [`RED`] and the message on the row below, in
     /// [`DIM`]. With `focused` the focused field is marked and a text field shows the
     /// terminal cursor; without it (the screen's focus is elsewhere) nothing is marked.
-    /// Fields that do not fit are left out.
+    ///
+    /// When the fields do not fit, the form scrolls so the focused field (and its error)
+    /// is visible, with `↑ more` / `↓ more` at the right of the first / last row.
     pub fn render_focused(&mut self, f: &mut Frame, area: Rect, focused: bool) {
         self.rows.clear();
+        // The first line of each field, and the total.
+        let mut starts = Vec::with_capacity(self.fields.len());
+        let mut total = 0;
+        for field in &self.fields {
+            starts.push(total);
+            total += 1 + usize::from(field.error.is_some());
+        }
+        let height = usize::from(area.height);
+        if let Some(&start) = starts.get(self.focus) {
+            let end = starts.get(self.focus + 1).copied().unwrap_or(total);
+            if start < self.scroll {
+                self.scroll = start;
+            } else if end > self.scroll + height {
+                self.scroll = (end - height).min(start);
+            }
+        }
+        self.scroll = self.scroll.min(total.saturating_sub(height));
+        let shown = self.scroll..self.scroll + height;
+        // Screen row of form line `line`, when visible.
+        let row_of = |line: usize| {
+            shown.contains(&line).then(|| {
+                area.y
+                    .saturating_add(u16::try_from(line - shown.start).unwrap_or(0))
+            })
+        };
+
         let label_w = self
             .fields
             .iter()
@@ -340,12 +384,11 @@ impl Form {
             .saturating_add(label_w)
             .saturating_add(LABEL_GAP);
         let value_w = VALUE_W.min(area.right().saturating_sub(value_x));
-        let mut y = area.y;
-        for (i, field) in self.fields.iter().enumerate() {
-            if y >= area.bottom() {
+        for (i, (field, &line)) in self.fields.iter().zip(&starts).enumerate() {
+            let Some(y) = row_of(line) else {
                 self.rows.push(Rect::default());
                 continue;
-            }
+            };
             let row = Rect::new(area.x, y, area.width, 1);
             self.rows.push(row);
             let here = focused && i == self.focus;
@@ -374,18 +417,29 @@ impl Form {
                 let at = Rect::new(value_x, y, value_w, 1).intersection(row);
                 input.render(f, at, here);
             }
-            y = y.saturating_add(1);
-            if let Some(err) = &field.error
-                && y < area.bottom()
-            {
+            if let (Some(err), Some(y)) = (&field.error, row_of(line + 1)) {
                 let at = Rect::new(value_x, y, area.right().saturating_sub(value_x), 1)
                     .intersection(area);
                 f.render_widget(
                     Paragraph::new(Span::styled(err.clone(), Style::new().fg(DIM))),
                     at,
                 );
-                y = y.saturating_add(1);
             }
+        }
+        if area.width == 0 || area.height == 0 {
+            return;
+        }
+        let hint = |text: &'static str, y: u16| {
+            let line = Line::from(Span::styled(text, Style::new().fg(DIM))).right_aligned();
+            (Paragraph::new(line), Rect::new(area.x, y, area.width, 1))
+        };
+        if self.scroll > 0 {
+            let (p, at) = hint("↑ more", area.y);
+            f.render_widget(p, at);
+        }
+        if shown.end < total {
+            let (p, at) = hint("↓ more", area.bottom() - 1);
+            f.render_widget(p, at);
         }
     }
 }
@@ -426,5 +480,26 @@ fn parse_number(s: &str) -> Result<f64, String> {
     match s.parse::<f64>() {
         Ok(v) if v.is_finite() => Ok(v),
         _ => Err("not a number".to_string()),
+    }
+}
+
+/// `s` as a whole number; see [`Form::int`]. A negative gives the `min` error.
+fn parse_int(s: &str, min: Option<u32>) -> Result<u32, String> {
+    let s = s.trim();
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    if s.is_empty() {
+        Err("required".to_string())
+    } else if digits(s) {
+        s.parse::<u32>().map_err(|_| "too large".to_string())
+    } else if s.strip_prefix('-').is_some_and(digits) {
+        Err(match min {
+            Some(m) => format!("must be at least {m}"),
+            None => "not a whole number".to_string(),
+        })
+    } else if s.contains([',', '.']) || s.parse::<f64>().is_ok_and(f64::is_finite) {
+        // `1,000`, `2.5`, `1e3`.
+        Err("not a whole number".to_string())
+    } else {
+        Err("not a number".to_string())
     }
 }
