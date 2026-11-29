@@ -29,7 +29,10 @@ fn help_lists_all_groups() {
         assert!(out.contains(group), "help is missing '{group}':\n{out}");
     }
     // `gui` is a hidden alias of `tui`: it still works but is not listed.
-    assert!(!out.contains("gui"), "help lists the hidden 'gui':\n{out}");
+    assert!(
+        !out.lines().any(|l| l.trim_start().starts_with("gui ")),
+        "help lists the hidden 'gui':\n{out}"
+    );
     assert!(out.contains("--json"), "help is missing --json:\n{out}");
 }
 

@@ -1,6 +1,6 @@
 # avlt TUI — diseño
 
-Fecha: 2026-11-29 · Estado: borrador para aprobación
+Fecha: 2026-11-29 · Estado: fases 1 y 2 hechas (la fase 3 sigue pendiente)
 
 ## Por qué
 
@@ -338,7 +338,8 @@ tests en Linux. `avlt net scan` mantiene su salida y su `--json` actuales.
 - `avlt` sin argumentos abre el TUI; `avlt tui`. La GUI sigue en `avlt gui`.
 - Pestañas 2, 5, 6 y 8 visibles con un "Coming soon — use `avlt gui`" y el comando CLI equivalente.
 
-**Fase 2 — paridad y retirada de la GUI.** Network, Audio, Video y Tools completos, con las piezas de fase 2 de
+**Fase 2 — paridad y retirada de la GUI. Hecha:** las ocho pestañas están completas, el README documenta el TUI con una
+captura por pestaña y la GUI (`eframe`) se ha eliminado; `avlt gui` es un alias oculto del TUI. Texto original: Network, Audio, Video y Tools completos, con las piezas de fase 2 de
 "Trabajo nuevo en el motor". README actualizado (sección de uso
 con capturas del TUI). Se borra `gui/` y `eframe`, y `avlt gui` pasa a ser alias oculto. Se comprueba el tamaño del
 `.exe` antes y después.

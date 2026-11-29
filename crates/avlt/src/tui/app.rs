@@ -1132,7 +1132,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         out
     }
 
-    /// Writes `home|scan|system|edid.html` (170x48, sample data) into `$AVLT_SHOT_DIR`; a
+    /// Writes `home|network|scan|system|audio|video|edid|tools.html` (170x48, sample data) into `$AVLT_SHOT_DIR`; a
     /// Playwright script turns them into `docs/tui/*.png`.
     #[test]
     #[ignore = "AVLT_SHOT_DIR=/some/dir cargo test -p avlt export_readme_screenshots -- --ignored"]
@@ -1153,8 +1153,15 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
             let html = buffer_html(term.backend().buffer(), "avlt");
             std::fs::write(format!("{dir}/{name}.html"), html).unwrap();
         };
+        a.network_mut()
+            .fill_sample(&crate::tui::screens::sample::feeds());
+        a.video_mut().fill_sample();
         shot(&mut a, "home");
-        a.handle(key('3'));
+        a.go_to(
+            Target::Net(crate::tui::screens::network::NetPane::Ping),
+            &mut Vec::new(),
+        );
+        shot(&mut a, "network");
         a.go_to(
             Target::Host(std::net::Ipv4Addr::new(192, 168, 1, 71)),
             &mut Vec::new(),
@@ -1162,8 +1169,22 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         shot(&mut a, "scan");
         a.handle(key('4'));
         shot(&mut a, "system");
+        a.handle(key('5'));
+        shot(&mut a, "audio");
+        a.go_to(
+            Target::Video(crate::tui::screens::video::VideoPane::NdiCheck),
+            &mut Vec::new(),
+        );
+        shot(&mut a, "video");
         a.go_to(Target::Display(3), &mut Vec::new());
         shot(&mut a, "edid");
+        a.go_to(
+            Target::Tool(crate::tui::screens::tools::Tool::Calc(
+                crate::tui::screens::tools::calc::CalcKind::Ledwall,
+            )),
+            &mut Vec::new(),
+        );
+        shot(&mut a, "tools");
     }
 
     #[test]
