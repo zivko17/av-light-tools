@@ -23,6 +23,8 @@ pub enum Event {
     Resize(u16, u16),
     Tick,
     Wake,
+    /// Reading the terminal failed: the loop ends with this error.
+    InputError(String),
 }
 
 /// Wakes the main loop when a job posts a message.
@@ -46,21 +48,34 @@ pub fn from_terminal(ev: ct::Event) -> Option<Event> {
     }
 }
 
-/// Starts the thread that reads the terminal. It ends when reading fails or the loop
-/// is gone (at exit it may stay blocked in `read`; the process ends anyway).
+/// Starts the thread that reads the terminal (see [`pump_input`]).
 pub fn spawn_input(tx: Sender<Event>) -> std::io::Result<()> {
     thread::Builder::new()
         .name("avlt-tui-input".into())
-        .spawn(move || {
-            while let Ok(ev) = ct::read() {
+        .spawn(move || pump_input(ct::read, &tx))
+        .map(|_| ())
+}
+
+/// Forwards terminal events until the loop is gone. A read error is sent as
+/// [`Event::InputError`] (the loop then ends and reports it) and stops the reader: without
+/// input the user could not quit. At exit it may stay blocked in `read`; the process ends
+/// anyway.
+pub fn pump_input(mut read: impl FnMut() -> std::io::Result<ct::Event>, tx: &Sender<Event>) {
+    loop {
+        match read() {
+            Ok(ev) => {
                 if let Some(ev) = from_terminal(ev)
                     && tx.send(ev).is_err()
                 {
-                    break;
+                    return;
                 }
             }
-        })
-        .map(|_| ())
+            Err(e) => {
+                let _ = tx.send(Event::InputError(e.to_string()));
+                return;
+            }
+        }
+    }
 }
 
 /// Starts the thread that sends [`Event::Tick`]; it ends with the loop.
@@ -90,6 +105,26 @@ mod tests {
         k.kind = KeyEventKind::Release;
         k.state = KeyEventState::NONE;
         assert_eq!(from_terminal(ct::Event::Key(k)), None);
+    }
+
+    #[test]
+    fn read_error_is_forwarded() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut calls = 0;
+        pump_input(
+            || {
+                calls += 1;
+                if calls == 1 {
+                    Ok(ct::Event::Resize(120, 40))
+                } else {
+                    Err(std::io::Error::other("console gone"))
+                }
+            },
+            &tx,
+        );
+        assert_eq!(rx.try_recv(), Ok(Event::Resize(120, 40)));
+        assert_eq!(rx.try_recv(), Ok(Event::InputError("console gone".into())));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

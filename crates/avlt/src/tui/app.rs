@@ -230,7 +230,8 @@ impl App {
                 }
             }
             // Screens poll their jobs here (Task 9); a resize only needs the redraw.
-            Event::Key(_) | Event::Resize(..) | Event::Wake => {}
+            // The main loop ends on `InputError` before it gets here.
+            Event::Key(_) | Event::Resize(..) | Event::Wake | Event::InputError(_) => {}
         }
         fx
     }

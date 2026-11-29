@@ -24,7 +24,7 @@ use ratatui::crossterm::terminal::LeaveAlternateScreen;
 use ratatui::crossterm::{cursor, execute};
 
 use self::app::{App, Effect};
-use self::event::ChannelWake;
+use self::event::{ChannelWake, Event};
 use crate::jobs::Runner;
 
 /// Runs the TUI until the user quits. The terminal is restored on every way out:
@@ -56,6 +56,10 @@ pub fn run() -> Result<()> {
     'main: while let Ok(first) = rx.recv() {
         // Apply everything that is already waiting, then draw once.
         for ev in std::iter::once(first).chain(rx.try_iter()) {
+            if let Event::InputError(e) = ev {
+                // No more input: the user could not quit. Restore and report.
+                return Err(io::Error::other(format!("cannot read the terminal: {e}")).into());
+            }
             for effect in app.handle(ev) {
                 if apply(&mut app, effect) {
                     break 'main;
