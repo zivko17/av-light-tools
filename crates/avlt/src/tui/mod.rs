@@ -6,6 +6,7 @@
 pub mod app;
 mod chrome;
 pub mod event;
+pub mod feeds;
 pub mod palette;
 pub mod screen;
 pub mod theme;
@@ -18,6 +19,7 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc;
+use std::thread::ThreadId;
 
 use avlt_core::Result;
 use avlt_core::config::TuiConfig;
@@ -73,6 +75,7 @@ pub fn run() -> Result<()> {
     }
     // Restore first: stopping the jobs may take a moment.
     drop(guard);
+    app.stop();
     drop(app);
     Ok(())
 }
@@ -109,13 +112,29 @@ impl Drop for TerminalGuard {
 }
 
 /// Puts ratatui's panic hook (raw mode off, main screen back) behind one that also stops
-/// the mouse capture and shows the cursor.
+/// the mouse capture and shows the cursor. Call it on the TUI thread.
 fn wrap_panic_hook() {
     let ratatui_hook = std::panic::take_hook();
+    let ui_thread = std::thread::current().id();
     std::panic::set_hook(Box::new(move |info| {
-        let _ = restore_to(&mut io::stdout());
-        ratatui_hook(info);
+        if restores_on_panic(
+            ui_thread,
+            std::thread::current().id(),
+            cfg!(panic = "abort"),
+        ) {
+            let _ = restore_to(&mut io::stdout());
+            ratatui_hook(info);
+        }
     }));
+}
+
+/// Whether a panic on thread `current` restores the terminal (and prints). A panic on
+/// the TUI thread ends the TUI. Elsewhere (a runner job) it unwinds into Tokio, which
+/// ends that job as failed while the TUI keeps drawing, so the terminal is left alone and
+/// nothing is printed over the screen; with `panic = "abort"` (release) any panic ends the
+/// process, so it always restores.
+fn restores_on_panic(ui_thread: ThreadId, current: ThreadId, aborts: bool) -> bool {
+    aborts || current == ui_thread
 }
 
 /// Writes the escape sequences that stop the mouse capture, leave the alternate screen
@@ -141,6 +160,20 @@ mod tests {
             "{s}"
         );
         assert!(apply(&mut app, Effect::Quit));
+    }
+
+    #[test]
+    fn worker_panics_leave_the_terminal() {
+        let ui = std::thread::current().id();
+        let worker = std::thread::spawn(|| std::thread::current().id())
+            .join()
+            .unwrap();
+        assert!(restores_on_panic(ui, ui, false));
+        assert!(!restores_on_panic(ui, worker, false));
+        assert!(
+            restores_on_panic(ui, worker, true),
+            "abort ends the process"
+        );
     }
 
     #[test]

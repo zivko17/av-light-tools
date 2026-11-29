@@ -18,10 +18,11 @@ const FOOTER_KEYS: [(&str, &str); 2] = [("?", "help"), ("q", "quit")];
 const HELP_FOOTER: [(&str, &str); 2] = [("Esc", "close"), ("q", "quit")];
 
 /// The keys that work everywhere, for the `?` help.
-const GLOBAL_KEYS: [(&str, &str); 5] = [
+const GLOBAL_KEYS: [(&str, &str); 6] = [
     ("1-8", "Switch tab (or click its name)"),
     ("Ctrl+P  :", "Command palette"),
     ("?", "This help"),
+    ("r", "Refresh live data"),
     ("q", "Quit (asks first while jobs run)"),
     ("Ctrl+C", "Quit, even while typing"),
 ];

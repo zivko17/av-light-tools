@@ -20,6 +20,7 @@ use ratatui::widgets::Block;
 
 use super::chrome;
 use super::event::Event;
+use super::feeds::Feeds;
 use super::palette::{Palette, Target};
 use super::screen::{Placeholder, Screen};
 use super::theme::{AMBER, BG, BLUE, CYAN, DIM, FG, GREEN, MAGENTA, MIN_SIZE, graph_marker};
@@ -145,10 +146,8 @@ pub struct App {
     pub(crate) palette: Palette,
     /// How graphs are drawn (`[tui] graphs`, or by terminal).
     marker: Marker,
-    /// Latency targets for Home (`[tui] watch`).
-    // Read by Home in Task 10.
-    #[allow(dead_code)]
-    watch: Vec<String>,
+    /// The live data the screens read (always running; not counted by [`App::busy`]).
+    feeds: Feeds,
     notice: Option<(Notice, Instant)>,
     /// Where each tab name was drawn in the header, for clicks.
     tab_areas: Vec<(Rect, Tab)>,
@@ -162,6 +161,7 @@ pub struct App {
 impl App {
     pub fn new(runner: Runner, config: TuiConfig, admin: bool) -> App {
         let wt_session = std::env::var_os("WT_SESSION").is_some();
+        let feeds = Feeds::start(&runner, &config);
         App {
             runner,
             admin,
@@ -170,7 +170,7 @@ impl App {
             confirm_quit: None,
             palette: Palette::new(),
             marker: graph_marker(config.graphs, wt_session),
-            watch: config.watch,
+            feeds,
             notice: None,
             tab_areas: Vec::new(),
             host: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "-".to_string()),
@@ -209,7 +209,20 @@ impl App {
         self.screen_of(self.tab)
     }
 
-    /// Some screen has jobs running that quitting would cut short.
+    /// The shared live data.
+    // The screens of Tasks 10-12 read it.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn feeds(&self) -> &Feeds {
+        &self.feeds
+    }
+
+    /// Stops the live feeds (at exit).
+    pub fn stop(&mut self) {
+        self.feeds.stop();
+    }
+
+    /// Some screen has jobs running that quitting would cut short. The always-on live
+    /// feeds do not count.
     pub fn busy(&self) -> bool {
         #[cfg(test)]
         if self.test_busy {
@@ -246,16 +259,19 @@ impl App {
     /// Applies one event; returns what the main loop must do.
     pub fn handle(&mut self, ev: Event) -> Vec<Effect> {
         let mut fx = Vec::new();
+        // Every event (a `Wake` above all) brings the feeds' new samples in.
+        self.feeds.poll();
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k, &mut fx),
             Event::Mouse(m) => self.on_mouse(m, &mut fx),
             Event::Tick => {
+                self.feeds.on_tick(Instant::now(), &self.runner);
                 if self.current_notice().is_none() {
                     self.notice = None;
                 }
             }
-            // Screens poll their jobs here (Task 9); a resize only needs the redraw.
-            // The main loop ends on `InputError` before it gets here.
+            // A resize only needs the redraw. The main loop ends on `InputError` before
+            // it gets here.
             Event::Key(_) | Event::Resize(..) | Event::Wake | Event::InputError(_) => {}
         }
         fx
@@ -305,6 +321,7 @@ impl App {
             KeyCode::Char(':') => self.open_palette(),
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('q') => self.request_quit(fx),
+            KeyCode::Char('r') => self.feeds.refresh_all(&self.runner),
             _ => self.screen_key(k, fx),
         }
     }
@@ -484,6 +501,35 @@ mod tests {
     fn q_quits() {
         let mut a = app();
         assert_eq!(a.handle(key('q')), vec![Effect::Quit]);
+    }
+
+    #[test]
+    fn live_feeds_are_not_busy() {
+        let mut a = app();
+        // Let the first samples and the ping job start.
+        for _ in 0..3 {
+            a.handle(Event::Tick);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!a.busy());
+        assert_eq!(a.handle(key('q')), vec![Effect::Quit]);
+    }
+
+    #[test]
+    fn feeds_fill_on_events_and_r_refreshes() {
+        let mut a = app();
+        let end = Instant::now() + Duration::from_secs(2);
+        while a.feeds().telemetry.failed().is_none() && Instant::now() < end {
+            a.handle(Event::Wake);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(
+            a.feeds().telemetry.failed(),
+            Some(crate::tui::feeds::UNSUPPORTED)
+        );
+        assert!(a.handle(key('r')).is_empty());
+        a.stop();
+        a.handle(Event::Tick);
     }
 
     #[test]
