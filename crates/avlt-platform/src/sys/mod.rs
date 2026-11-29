@@ -43,6 +43,12 @@ pub fn open_path(path: &Path) -> Result<()> {
     imp::open_path(path)
 }
 
+/// Shows `path` selected in an Explorer window, without opening it
+/// (`explorer.exe /select,<path>`): for files that would run if opened.
+pub fn reveal_path(path: &Path) -> Result<()> {
+    imp::reveal_path(path)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::path::Path;
@@ -61,6 +67,16 @@ mod imp {
         std::process::Command::new(explorer).arg(path).spawn()?;
         Ok(())
     }
+
+    pub fn reveal_path(path: &Path) -> Result<()> {
+        use std::os::windows::process::CommandExt;
+        let explorer = crate::process::find_tool("explorer", "-")?;
+        // Explorer parses `/select,"<path>"` itself; Windows paths cannot hold a `"`.
+        std::process::Command::new(explorer)
+            .raw_arg(format!("/select,\"{}\"", path.display()))
+            .spawn()?;
+        Ok(())
+    }
 }
 
 #[cfg(not(windows))]
@@ -75,5 +91,20 @@ mod imp {
 
     pub fn open_path(_path: &Path) -> Result<()> {
         Err(Error::Unsupported)
+    }
+
+    pub fn reveal_path(_path: &Path) -> Result<()> {
+        Err(Error::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not on Windows: there it would open an Explorer window.
+    #[cfg(not(windows))]
+    #[test]
+    fn reveal_is_unsupported_off_windows() {
+        let r = super::reveal_path(std::path::Path::new("setup.exe"));
+        assert!(matches!(r, Err(crate::Error::Unsupported)), "{r:?}");
     }
 }

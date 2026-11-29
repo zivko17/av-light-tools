@@ -1,7 +1,8 @@
 //! Tools → Search (Search.ps1 / `avlt util search`): files and folders named like
 //! `*pattern*` under a folder (the user's folder when none is typed). The results list
 //! the path, the size and the date; `Enter` opens the selected one (`open_path`, on the
-//! runner) and `c` copies its path. A new search cancels the one running, and `Esc`
+//! runner; a program or script is only shown in Explorer, never run: [`is_executable`])
+//! and `c` copies its path. A new search cancels the one running, and `Esc`
 //! while searching cancels it (the walk checks the job's cancel flag).
 
 use std::path::{Path, PathBuf};
@@ -42,6 +43,19 @@ const SIZE_W: usize = 10;
 const DATE_W: usize = 16;
 
 /// Where the search stands.
+/// Extensions that run when opened: programs, scripts, installers, shortcuts and screen
+/// savers (any case).
+const EXECUTABLE: [&str; 9] = [
+    "exe", "bat", "cmd", "com", "ps1", "vbs", "msi", "lnk", "scr",
+];
+
+/// `path` would run something if opened (by its extension, [`EXECUTABLE`]).
+pub fn is_executable(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXECUTABLE.iter().any(|x| x.eq_ignore_ascii_case(e)))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum SearchState {
     Idle,
@@ -60,7 +74,8 @@ pub struct SearchPane {
     pub state: SearchState,
     pub sel: ListState,
     job: OneShot<(PathBuf, Vec<SearchHit>)>,
-    open: OneShot<PathBuf>,
+    /// The path, and whether it was only shown in Explorer.
+    open: OneShot<(PathBuf, bool)>,
     form_area: Rect,
     list_area: Rect,
     /// The rows of the results, under the header.
@@ -214,15 +229,22 @@ impl SearchPane {
         true
     }
 
-    /// Opens the selected result on the runner.
+    /// Opens the selected result on the runner; a program or script is shown in Explorer
+    /// instead (a search hit is never run).
     pub fn open_selected(&mut self, ops: &UtilOps, cx: &mut Cx) {
-        let Some(path) = self.selected_hit().map(|h| h.path.clone()) else {
+        let Some(hit) = self.selected_hit() else {
             return;
         };
-        let open = ops.open_path;
+        let path = hit.path.clone();
+        let reveal = !hit.is_dir && is_executable(&path);
+        let act = if reveal {
+            ops.reveal_path
+        } else {
+            ops.open_path
+        };
         self.open.start(run(cx.runner, move |_| {
-            open(&path)?;
-            Ok(path)
+            act(&path)?;
+            Ok((path, reveal))
         }));
     }
 
@@ -258,7 +280,8 @@ impl SearchPane {
         }
         if let Some(r) = self.open.poll() {
             out = Some(match r {
-                Ok(p) => notice(format!("Opened {}", p.display()), None),
+                Ok((_, true)) => notice("Shown in Explorer (not run)", None),
+                Ok((p, false)) => notice(format!("Opened {}", p.display()), None),
                 Err(e) => notice(format!("Open: {e}"), Some(Level::Bad)),
             });
         }

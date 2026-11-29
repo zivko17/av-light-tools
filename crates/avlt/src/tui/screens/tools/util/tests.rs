@@ -345,6 +345,105 @@ fn search_enter_opens_selected() {
     assert_eq!(scr.focus(), ToolsFocus::Form);
 }
 
+#[test]
+fn executables_by_extension() {
+    use super::search::is_executable;
+    for p in [
+        "C:\\Show\\setup.exe",
+        "run.BAT",
+        "x.Cmd",
+        "a.com",
+        "s.ps1",
+        "v.VBS",
+        "i.msi",
+        "Show.lnk",
+        "saver.scr",
+    ] {
+        assert!(is_executable(Path::new(p)), "{p}");
+    }
+    for p in [
+        "song.wav",
+        "notes.txt",
+        "exe",
+        "readme",
+        "a.exe.txt",
+        "dir.d",
+    ] {
+        assert!(!is_executable(Path::new(p)), "{p}");
+    }
+}
+
+static REVEALED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static RUN: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+/// Two hits: a program and a text file (no disk: doubles).
+fn exe_and_txt(_: &Path, _: &str, _: &AtomicBool) -> Result<Vec<avlt_core::sys::model::SearchHit>> {
+    let hit = |p: &str| avlt_core::sys::model::SearchHit {
+        path: PathBuf::from(p),
+        is_dir: false,
+        size_bytes: 5,
+        modified_unix: None,
+    };
+    Ok(vec![hit("Show/Setup.EXE"), hit("Show/notes.txt")])
+}
+
+/// `Enter` on a program shows it in Explorer (never runs it) and says so; another file
+/// opens.
+#[test]
+fn search_enter_reveals_programs() {
+    let r = runner();
+    let mut scr = ToolsScreen::default();
+    let ops = &mut scr.utils_mut().ops;
+    ops.search = exe_and_txt;
+    ops.user_dir = || Ok(PathBuf::from("home"));
+    ops.open_path = |p| {
+        RUN.lock().unwrap().push(p.to_path_buf());
+        Ok(())
+    };
+    ops.reveal_path = |p| {
+        REVEALED.lock().unwrap().push(p.to_path_buf());
+        Ok(())
+    };
+    scr.open(Tool::Search);
+    set(&mut scr.utils_mut().search.form, PATTERN, "s");
+    scr.handle(key(KeyCode::Enter), &mut cx(&r));
+    wait_until(&mut scr, &r, |s| {
+        matches!(s.utils().search.state, SearchState::Done { .. })
+    });
+    // Down to the results: the first row, the program.
+    scr.handle(key(KeyCode::Down), &mut cx(&r));
+    scr.handle(key(KeyCode::Down), &mut cx(&r));
+    assert_eq!(scr.focus(), ToolsFocus::Results);
+    let notice_after = |scr: &mut ToolsScreen| {
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Some(n) = scr.poll(&r) {
+                return n;
+            }
+            assert!(Instant::now() < end, "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    scr.handle(key(KeyCode::Enter), &mut cx(&r));
+    let n = notice_after(&mut scr);
+    assert_eq!(n.text, "Shown in Explorer (not run)");
+    assert_eq!(n.level, None, "dim");
+    assert_eq!(
+        REVEALED.lock().unwrap().as_slice(),
+        [PathBuf::from("Show/Setup.EXE")]
+    );
+    assert!(RUN.lock().unwrap().is_empty(), "never run");
+    scr.handle(key(KeyCode::Down), &mut cx(&r));
+    scr.handle(key(KeyCode::Enter), &mut cx(&r));
+    let n = notice_after(&mut scr);
+    assert!(n.text.starts_with("Opened "), "{n:?}");
+    assert_eq!(
+        RUN.lock().unwrap().as_slice(),
+        [PathBuf::from("Show/notes.txt")]
+    );
+    assert_eq!(REVEALED.lock().unwrap().len(), 1);
+}
+
 static STARTED: AtomicUsize = AtomicUsize::new(0);
 static SAW_CANCEL: AtomicUsize = AtomicUsize::new(0);
 

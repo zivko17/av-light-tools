@@ -50,6 +50,8 @@ pub struct UtilOps {
     /// The folder searched when none is typed.
     pub user_dir: fn() -> Result<PathBuf>,
     pub open_path: fn(&Path) -> Result<()>,
+    /// Shows a file selected in Explorer (for programs: never run from Search).
+    pub reveal_path: fn(&Path) -> Result<()>,
     /// The city of `avlt.toml` (read on the runner).
     pub weather_city: fn() -> Result<String>,
     /// The report at a wttr.in URL.
@@ -69,6 +71,7 @@ impl UtilOps {
             search: fsops::search_cancellable,
             user_dir,
             open_path: psys::open_path,
+            reveal_path: psys::reveal_path,
             weather_city: || crate::cli::env::load_config().map(|c| c.weather_city().to_string()),
             fetch_weather: psys::fetch_weather,
             beep: psys::beep,
@@ -103,6 +106,7 @@ impl Default for UtilOps {
             search: |_, _, _| no(),
             user_dir: no,
             open_path: |_| no(),
+            reveal_path: |_| no(),
             weather_city: no,
             fetch_weather: |_| no(),
             beep: |_, _| no(),
