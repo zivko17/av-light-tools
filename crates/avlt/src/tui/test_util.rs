@@ -1,14 +1,19 @@
-//! Test helpers: render the app into an in-memory terminal.
+//! Test helpers: render the app, or anything drawn on a frame, into an in-memory terminal.
 
-use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::{Frame, Terminal};
 
 use super::app::App;
 
 /// Draws `app` at `w`×`h` and returns the screen as text, one line per row.
 pub fn draw(app: &mut App, w: u16, h: u16) -> String {
+    draw_with(w, h, |f| app.render(f))
+}
+
+/// Runs `paint` on a `w`×`h` frame and returns the screen as text, one line per row.
+pub fn draw_with(w: u16, h: u16, paint: impl FnOnce(&mut Frame)) -> String {
     let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
-    term.draw(|f| app.render(f)).unwrap();
+    term.draw(paint).unwrap();
     let buf = term.backend().buffer();
     let mut out = String::new();
     for y in 0..h {
