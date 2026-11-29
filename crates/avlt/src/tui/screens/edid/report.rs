@@ -1,10 +1,10 @@
-//! The identity card's fields, shared by the card and the text report `c` copies.
+//! The identity card's fields and the text report `c` copies (the CLI's `edid info`
+//! text from avlt-core, plus the checks with their hints).
 
 use avlt_core::edid::check::{Finding, Severity};
-use avlt_core::edid::{Edid, caps};
-use avlt_core::sys::model::DisplayMode;
+use avlt_core::edid::{Edid, text};
 
-use super::modes::{ModeNote, mode_rows, timing_text};
+use super::modes::timing_text;
 
 /// `—`: a field the EDID does not carry (or a truncated EDID).
 pub const NONE: &str = "—";
@@ -85,65 +85,24 @@ pub fn mark(s: Severity) -> &'static str {
     }
 }
 
-/// The plain-text report `c` copies: name, identity, problems, checks, capabilities and
-/// modes.
-pub fn report_text(
-    name: &str,
-    e: &Edid,
-    findings: &[Finding],
-    current: Option<DisplayMode>,
-) -> String {
-    let mut out = format!("EDID - {name}\n");
-    if let Some(n) = e.base.as_ref().and_then(|b| b.monitor_name.as_ref()) {
-        out.push_str(&format!("{:<14}{n}\n", "Model name"));
-    }
-    for (k, v) in identity(e) {
-        out.push_str(&format!("{k:<14}{v}\n"));
-    }
-    if let Some(m) = current {
-        out.push_str(&format!(
-            "{:<14}{}×{} @ {} Hz (Windows)\n",
-            "Current", m.width, m.height, m.refresh_hz
-        ));
-    }
-    if e.base.is_some() {
-        out.push_str(&format!("{:<14}{}\n", "Caps", caps(e).join(", ")));
-    }
-    out.push_str("\nChecks\n");
-    let hint_of = |msg: &str| {
-        findings
-            .iter()
-            .find(|f| f.message == msg)
-            .and_then(|f| f.hint)
-    };
-    let mut push = |m: &str, text: &str, hint: Option<&str>| {
-        out.push_str(&format!("  {m} {text}\n"));
-        if let Some(h) = hint {
-            out.push_str(&format!("    {h}\n"));
-        }
-    };
-    for p in &e.problems {
-        push("✗", p, hint_of(p));
-    }
-    for f in findings.iter().filter(|f| !e.problems.contains(&f.message)) {
-        push(mark(f.severity), &f.message, f.hint);
-    }
-    let rows = mode_rows(e, current);
-    if !rows.is_empty() {
-        out.push_str("\nModes\n");
-        for r in rows {
-            let note = match r.note {
-                ModeNote::Native => "native",
-                ModeNote::Active => "active",
-                ModeNote::None => "",
-            };
-            let line = format!(
-                "  {:<8} {:<11} {:<10} {:<11} {:<10} {note}",
-                r.source, r.res, r.hz, r.clock, r.kind
-            );
-            out.push_str(line.trim_end());
-            out.push('\n');
+/// The plain-text report `c` copies: the text of `avlt edid info`, then the findings as
+/// `avlt edid check` prints them, each with its hint underneath.
+pub fn report_text(name: &str, e: &Edid, findings: &[Finding]) -> String {
+    let mut lines = vec![text::title(name)];
+    lines.extend(text::info_lines(e));
+    lines.push(String::new());
+    lines.push("--- Checks ---".to_string());
+    for f in findings {
+        lines.push(match f.severity {
+            Severity::Ok => format!("    {}", f.message),
+            Severity::Error => format!("    [ERROR] {}", f.message),
+            Severity::Warn => format!("    [WARN ] {}", f.message),
+        });
+        if let Some(h) = f.hint {
+            lines.push(format!("            {h}"));
         }
     }
+    let mut out = lines.join("\n");
+    out.push('\n');
     out
 }

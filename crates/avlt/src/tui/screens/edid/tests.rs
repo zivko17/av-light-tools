@@ -2,7 +2,7 @@ use std::sync::Arc;
 #[cfg(not(windows))]
 use std::time::{Duration, Instant};
 
-use avlt_core::edid::decode;
+use avlt_core::edid::{decode, text};
 use avlt_core::sys::model::DisplayMode;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -174,10 +174,19 @@ fn copy_report() {
     let [Effect::Copy(text)] = fx.as_slice() else {
         panic!("{fx:?}");
     };
+    // The CLI's `edid info` text, then the checks with their hints.
+    let items = feeds.edid.ready().unwrap();
+    let item = items.iter().find(|i| i.index == 3).unwrap();
+    let mut info = vec![text::title(&item.name)];
+    info.extend(text::info_lines(&item.resolved.edid));
+    assert!(text.starts_with(&info.join("\n")), "{text}");
     assert!(text.contains("MCTRL4K"), "{text}");
-    assert!(text.contains("NovaStar MCTRL4K"), "{text}");
-    assert!(text.contains("VIC 96"), "{text}");
-    assert!(text.contains("active"), "{text}");
+    assert!(text.contains("96  3840x2160p50"), "{text}");
+    assert!(text.contains("\n--- Checks ---\n"), "{text}");
+    assert!(
+        text.contains("    [WARN ] Physical size not reported"),
+        "{text}"
+    );
     assert!(text.contains("Normal for projectors"), "the hints: {text}");
 }
 

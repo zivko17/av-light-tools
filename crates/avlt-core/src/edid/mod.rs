@@ -5,9 +5,11 @@
 pub mod annotate;
 pub mod base;
 pub mod check;
+pub mod clocks;
 pub mod cta;
 pub mod diff;
 pub mod report;
+pub mod text;
 pub mod timing;
 
 use serde::{Serialize, Serializer};

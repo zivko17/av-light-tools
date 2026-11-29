@@ -497,7 +497,6 @@ impl EdidScreen {
                         &i.summary.name,
                         &i.summary.resolved.edid,
                         &i.summary.findings,
-                        i.current,
                     );
                     cx.effects.push(Effect::Copy(text));
                 }
