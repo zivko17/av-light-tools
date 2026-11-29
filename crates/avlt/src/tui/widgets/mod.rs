@@ -21,6 +21,7 @@ mod tests {
     use super::*;
     use crate::tui::theme::{FAINT, GREEN};
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ratatui::layout::Rect;
 
     #[test]
     fn bar_clamps() {
@@ -45,6 +46,26 @@ mod tests {
         }
         assert_eq!(h.points(), vec![(0.0, 2.0), (1.0, 3.0), (2.0, 4.0)]);
         assert_eq!(h.as_u64(), vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn history_newest_at_the_right() {
+        let mut h = History::new(60);
+        assert!(h.points().is_empty());
+        h.push(1.0);
+        assert_eq!(h.points(), vec![(59.0, 1.0)]);
+        h.push(2.0);
+        assert_eq!(h.points(), vec![(58.0, 1.0), (59.0, 2.0)]);
+        // Sparklines: the right edge of the area, at most its width.
+        let area = Rect::new(10, 3, 8, 2);
+        assert_eq!(h.spark(area), (vec![1, 2], Rect::new(16, 3, 2, 2)));
+        for v in 3..=20 {
+            h.push(f64::from(v));
+        }
+        let (data, at) = h.spark(area);
+        assert_eq!(data, (13..=20).collect::<Vec<u64>>());
+        assert_eq!(at, area);
+        assert_eq!(History::new(5).spark(area).1.width, 0);
     }
 
     #[test]

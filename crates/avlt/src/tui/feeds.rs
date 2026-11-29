@@ -683,9 +683,9 @@ mod tests {
         apply(&mut f, Ok(speed(10.0, 2.0)));
         apply(&mut f, Err("unplugged".to_string()));
         assert!(f.traffic.is_none(), "an error clears the rate");
-        assert_eq!(f.rx_hist.points(), [(0.0, 10.0)], "and keeps the graph");
+        assert_eq!(f.rx_hist.points(), [(119.0, 10.0)], "and keeps the graph");
         apply(&mut f, Ok(speed(30.0, 4.0)));
-        assert_eq!(f.rx_hist.points(), [(0.0, 10.0), (1.0, 30.0)]);
+        assert_eq!(f.rx_hist.points(), [(118.0, 10.0), (119.0, 30.0)]);
         assert_eq!(f.tx_hist.last(), Some(4.0));
         assert_eq!(f.traffic.map(|s| s.down_bps), Some(30.0));
     }
@@ -717,7 +717,7 @@ mod tests {
         let next = Telemetry { cpu_pct: 7.0, ..t };
         apply_telemetry(&mut f.telemetry, &mut f.cpu_hist, Ok(next));
         assert_eq!(f.telemetry.ready().map(|t| t.cpu_pct), Some(7.0));
-        assert_eq!(f.cpu_hist.points(), [(0.0, 42.0), (1.0, 7.0)]);
+        assert_eq!(f.cpu_hist.points(), [(148.0, 42.0), (149.0, 7.0)]);
     }
 
     #[test]

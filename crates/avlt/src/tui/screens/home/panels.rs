@@ -205,14 +205,11 @@ pub fn network(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
             vec![Line::from(vec![b(label, c), s(format!(" {value}"), FG)])]
         };
         f.render_widget(Paragraph::new(text), l);
-        let data = hist.as_u64();
         // The newest samples, right-aligned.
-        let skip = data.len().saturating_sub(usize::from(g.width));
+        let (data, at) = hist.spark(g);
         f.render_widget(
-            Sparkline::default()
-                .data(&data[skip..])
-                .style(Style::new().fg(c)),
-            g,
+            Sparkline::default().data(&data).style(Style::new().fg(c)),
+            at,
         );
     }
 }
@@ -313,15 +310,14 @@ pub fn latency(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
             ]),
             l,
         );
-        let data = t.hist.as_u64();
-        let skip = data.len().saturating_sub(usize::from(g.width));
+        let (data, at) = t.hist.spark(g);
         let max = t.hist.max().ceil().max(5.0) as u64;
         f.render_widget(
             Sparkline::default()
-                .data(&data[skip..])
+                .data(&data)
                 .max(max)
                 .style(Style::new().fg(dot)),
-            g,
+            at,
         );
     }
 }

@@ -518,7 +518,7 @@ fn render_ping(f: &mut Frame, area: Rect, row: &HostRow, marker: Marker, paused:
             .data(&pts),
     ])
     .block(Block::new().title(title))
-    .x_axis(Axis::default().bounds([0.0, 59.0]))
+    .x_axis(Axis::default().bounds([0.0, (crate::tui::feeds::PING_HISTORY - 1) as f64]))
     .y_axis(
         Axis::default()
             .bounds([0.0, top])
