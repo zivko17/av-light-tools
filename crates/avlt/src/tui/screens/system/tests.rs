@@ -581,26 +581,176 @@ fn k_then_y_before_a_frame_does_not_close() {
     assert!(!scr.busy());
 }
 
-#[test]
-fn report_lines_of_values() {
+/// Every report of the sample machine, as `i` shows it.
+fn sample_reports() -> Vec<ReportData> {
     let extras = sample::system_extras();
-    let info = serde_json::to_value(extras.info.ready().unwrap()).unwrap();
-    let lines = report_lines(&info);
-    assert!(lines.contains(&ReportLine::Pair("Hostname".into(), "FOH-RIG-01".into())));
-    assert!(lines.contains(&ReportLine::Heading("OS".into())));
-    assert!(lines.contains(&ReportLine::Pair("Uptime".into(), "3d 4h 12m".into())));
-    assert!(lines.contains(&ReportLine::Pair("Total".into(), "32.0 GB".into())));
-    assert!(
-        lines
-            .iter()
-            .any(|l| matches!(l, ReportLine::Table { header, rows }
-            if header[0] == "NAME" && rows[0][0] == "NVIDIA GeForce RTX 4080")),
-        "{lines:#?}"
+    vec![
+        ReportData::Info(Box::new(extras.info.ready().unwrap().clone())),
+        ReportData::Usb(extras.usb.ready().unwrap().clone()),
+        ReportData::Disks(sample::disks_report()),
+        ReportData::Monitors(sample::monitors_report()),
+        ReportData::Battery(Some(sample::battery())),
+        ReportData::Startup(sample::startup_entries()),
+    ]
+}
+
+/// A report's lines as plain text.
+fn report_text(data: &ReportData, width: u16) -> String {
+    report_lines(data, width)
+        .iter()
+        .map(|l| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn reports_no_json_keys() {
+    for data in sample_reports() {
+        for width in [60, 96, 140] {
+            let text = report_text(&data, width);
+            for key in [
+                "total_bytes",
+                "free_bytes",
+                "used_pct",
+                "vram_bytes",
+                "size_bytes",
+                "media_type",
+                "instance_id",
+                "device_name",
+                "charge_pct",
+                "health_pct",
+                "best_mode",
+                "{\"",
+                "\":",
+            ] {
+                assert!(!text.contains(key), "{key:?} in {data:?}\n{text}");
+            }
+            assert!(
+                !text.split_whitespace().any(|w| w.contains('_')),
+                "a JSON-like key in {data:?}\n{text}"
+            );
+        }
+    }
+    let [info, usb, disks, monitors, battery, startup] = &sample_reports()[..] else {
+        unreachable!()
+    };
+    let has = |data: &ReportData, wants: &[&str]| {
+        let text = report_text(data, 140);
+        for w in wants {
+            assert!(text.contains(w), "missing {w:?}\n{text}");
+        }
+    };
+    has(
+        info,
+        &[
+            "ASUS ProArt Z790",
+            "Microsoft Windows 11 Pro",
+            "build 22631",
+            "i9-13900K",
+            "24 physical / 32 logical",
+            "32 GB",
+            "NVIDIA GeForce RTX 4080",
+            "VRAM",
+            "16 GB",
+            "Total",
+            "Free",
+            "C:",
+        ],
     );
-    assert_eq!(
-        report_lines(&serde_json::Value::Null),
-        vec![ReportLine::Note("Nothing to report".into())]
+    has(
+        usb,
+        &[
+            "NAME",
+            "Focusrite Scarlett 2i2",
+            "MEDIA",
+            "OK",
+            "5 USB devices",
+        ],
     );
+    has(
+        disks,
+        &[
+            "MODEL",
+            "Samsung SSD 990 PRO 1TB",
+            "953 GB",
+            "SSD",
+            "Healthy",
+            "Warning",
+            "41 C",
+            "Total",
+            "Free",
+            "VENTOY",
+            "━",
+        ],
+    );
+    has(
+        monitors,
+        &[
+            "Monitor 1",
+            "primary",
+            "3840 x 2160 @ 60 Hz",
+            "X=3840  Y=0",
+            "DELL U2723QE",
+            "7XK1PG3",
+            "MANUFACTURER",
+        ],
+    );
+    has(
+        battery,
+        &[
+            "Charge",
+            "46%",
+            "Discharging",
+            "2h 14m remaining",
+            "83%",
+            "57000 mWh",
+        ],
+    );
+    has(
+        startup,
+        &[
+            "NAME",
+            "COMMAND",
+            "SOURCE",
+            "Stream Deck",
+            "HKCU Run",
+            "Startup folder",
+        ],
+    );
+    // A long command is cut to the width, never past it.
+    for l in report_lines(startup, 60) {
+        assert!(l.width() <= 60, "{l:?}");
+    }
+}
+
+#[test]
+fn battery_none_text() {
+    let text = report_text(&ReportData::Battery(None), 96);
+    assert_eq!(text, "No battery (desktop PC)");
+}
+
+#[test]
+#[ignore = "prints the reports: cargo test -p avlt show_reports -- --ignored --nocapture"]
+fn show_reports() {
+    let r = runner();
+    let (mut scr, feeds) = sample_screen();
+    press(&mut scr, &feeds, &r, &[ch('i')]);
+    for (i, data) in sample_reports().into_iter().enumerate() {
+        scr.reports.set_done(i, data);
+    }
+    for i in 0..6 {
+        scr.reports.list.select(Some(i));
+        println!("{}", draw(&mut scr, &feeds, 170, 48));
+        println!("{}", draw(&mut scr, &feeds, 100, 30));
+    }
+    scr.reports.set_done(4, ReportData::Battery(None));
+    scr.reports.list.select(Some(4));
+    println!("{}", draw(&mut scr, &feeds, 100, 30));
 }
 
 // Runs a report: unsupported on Linux.

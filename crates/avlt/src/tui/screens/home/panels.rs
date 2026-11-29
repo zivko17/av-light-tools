@@ -15,7 +15,8 @@ use ratatui::widgets::{
     Axis, Block, Chart, Dataset, GraphType, LegendPosition, Paragraph, Sparkline, Table,
 };
 
-use crate::tui::feeds::{Feeds, PingTrack, Slot};
+use crate::tui::feeds::{EdidSummary, Feeds, PingTrack, Slot};
+use crate::tui::screens::network::edit::wrap;
 use crate::tui::screens::scan::{ScanState, empty_text, host_header, host_row, host_widths};
 use crate::tui::screens::{b, dim_line, focused, kv, latency_span, rate_text, s, slot_line};
 use crate::tui::theme::{AMBER, BG, BLUE, CYAN, DIM, FAINT, FG, GREEN, MAGENTA, RED, level_color};
@@ -555,9 +556,38 @@ pub fn edid(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
     if summaries.is_empty() {
         return f.render_widget(Paragraph::new(dim_line("No EDID read")), inner);
     }
-    let mut lines = Vec::new();
-    for e in summaries {
-        if !lines.is_empty() {
+    f.render_widget(
+        Paragraph::new(edid_lines(summaries, inner.width, inner.height)),
+        inner,
+    );
+}
+
+/// Columns before a finding's text: `  ⚠ `.
+const FINDING_INDENT: usize = 4;
+
+/// The EDID panel's lines in `width`×`height`: per display its name and identity, then
+/// its findings, each wrapped at spaces under its mark (never cut mid-word). A finding
+/// that does not fit whole is left out, with everything after it (a display's name is
+/// only shown with its first finding), and a last `+N more` line counts those findings.
+fn edid_lines(summaries: &[EdidSummary], width: u16, height: u16) -> Vec<Line<'static>> {
+    let height = usize::from(height);
+    let text_w = usize::from(width).saturating_sub(FINDING_INDENT).max(1);
+    let total: usize = summaries.iter().map(|e| e.findings.len()).sum();
+    let mut shown = 0;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    'displays: for e in summaries {
+        // The name only goes with its first finding (and `+N more` when more follow
+        // it); the blank line before it is dropped when the panel is short.
+        let first = e
+            .findings
+            .first()
+            .map_or(0, |f| wrap(&f.message, text_w).len().max(1));
+        let more_after = usize::from(shown + usize::from(first > 0) < total);
+        let need = lines.len() + 1 + first + more_after;
+        if need > height {
+            break;
+        }
+        if !lines.is_empty() && need < height {
             lines.push(Line::default());
         }
         let id = e.resolved.edid.base.as_ref().map(|base| {
@@ -581,11 +611,28 @@ pub fn edid(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
             } else {
                 c
             };
-            lines.push(Line::from(vec![
-                s(format!("  {mark} "), c),
-                s(finding.message.clone(), text),
-            ]));
+            let mut parts = wrap(&finding.message, text_w);
+            if parts.is_empty() {
+                parts.push(String::new());
+            }
+            // Room for this finding, and for `+N more` when others follow it.
+            let more_after = usize::from(shown + 1 < total);
+            if lines.len() + parts.len() + more_after > height {
+                break 'displays;
+            }
+            for (i, part) in parts.into_iter().enumerate() {
+                let lead = if i == 0 {
+                    s(format!("  {mark} "), c)
+                } else {
+                    Span::raw(" ".repeat(FINDING_INDENT))
+                };
+                lines.push(Line::from(vec![lead, s(part, text)]));
+            }
+            shown += 1;
         }
     }
-    f.render_widget(Paragraph::new(lines), inner);
+    if shown < total {
+        lines.push(dim_line(format!("+{} more", total - shown)));
+    }
+    lines
 }

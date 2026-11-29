@@ -1,31 +1,43 @@
 //! `i`: the system reports (`sys info`, `usb`, `disks`, `monitors`, `battery`,
-//! `startup`) in one generic view: any report's JSON as headings, label/value pairs and
-//! tables. Phase 2 replaces it with a view per report.
+//! `startup`), each with a view of its own: label/value rows, tables and volume bars,
+//! with the CLI's labels and units.
 
-use avlt_core::sys::format::uptime_text;
-use avlt_core::{Error, Result};
+use avlt_core::Result;
+use avlt_core::sys::format::{
+    Level, battery_health_level, charge_level, disk_level, group_usb, health_level, uptime_text,
+};
+use avlt_core::sys::model::{
+    BatteryInfo, DisksReport, MonitorsReport, StartupEntry, SystemInfo, UsbDevice, Volume,
+};
 use avlt_platform::sys as psys;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Style;
+use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
-use serde_json::Value;
 
 use super::run;
-use super::view::size_text;
+use super::view::{disk_text, volume_label};
 use crate::jobs::{Runner, Status, Task};
-use crate::tui::screens::{b, dim_line, kv, s};
-use crate::tui::theme::{BLUE, CYAN, DIM, FAINT, FG, SEL};
-use crate::tui::widgets::ListState;
+use crate::tui::screens::{b, dim_line, s};
+use crate::tui::theme::{BLUE, CYAN, DIM, FAINT, FG, GREEN, SEL, level_color};
+use crate::tui::widgets::{ListState, bar, rows_lines};
 
-/// Widest a table column gets before its cells are cut.
+/// Widest a table column gets before its cells are cut (the flexible one excepted).
 const COL_MAX: usize = 40;
-/// Width of the labels of label/value lines.
-const LABEL_W: usize = 22;
+/// Narrowest a table column gets when the table must shrink.
+const COL_MIN: usize = 4;
+/// Space between table columns.
+const COL_GAP: usize = 2;
 /// Width of the report list on the left.
 const LIST_W: u16 = 22;
+/// Widest a volume's bar gets.
+const VOL_BAR_MAX: u16 = 24;
+/// Narrowest a volume's bar gets.
+const VOL_BAR_MIN: u16 = 6;
+/// Width of the battery's charge bar.
+const CHARGE_BAR: u16 = 20;
 
 /// One report of the list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,188 +71,59 @@ impl Report {
         }
     }
 
-    /// Reads the report (blocking: WMI, registry) and lays it out.
-    fn run(self) -> Result<Vec<ReportLine>> {
-        let json = |r: std::result::Result<Value, serde_json::Error>| {
-            r.map_err(|e| Error::Other(e.to_string()))
-        };
-        let v = match self {
-            Report::Info => json(serde_json::to_value(psys::info()?))?,
-            Report::Usb => json(serde_json::to_value(psys::usb_devices()?))?,
-            Report::Disks => json(serde_json::to_value(psys::disks()?))?,
-            Report::Monitors => json(serde_json::to_value(psys::monitors()?))?,
-            Report::Battery => match psys::battery()? {
-                Some(b) => json(serde_json::to_value(b))?,
-                None => return Ok(vec![ReportLine::Note("No battery (desktop)".into())]),
-            },
-            Report::Startup => json(serde_json::to_value(psys::startup_entries()?))?,
-        };
-        Ok(report_lines(&v))
-    }
-}
-
-/// One line (or block) of a report.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ReportLine {
-    /// A section (a nested object or list).
-    Heading(String),
-    /// A label and its value.
-    Pair(String, String),
-    /// A list of objects: one column per key of the first.
-    Table {
-        header: Vec<String>,
-        rows: Vec<Vec<String>>,
-    },
-    /// A remark in place of values.
-    Note(String),
-}
-
-/// Unit suffixes of the models' field names; the value text carries the unit instead.
-const UNITS: [&str; 8] = ["_bytes", "_pct", "_mhz", "_mwh", "_min", "_hz", "_c", "_s"];
-
-/// `serial_number` → `Serial number`, `os` → `OS`, `total_bytes` → `Total`.
-fn label(key: &str) -> String {
-    let key = UNITS
-        .iter()
-        .find_map(|u| key.strip_suffix(u).filter(|k| !k.is_empty()))
-        .unwrap_or(key);
-    let words: Vec<String> = key
-        .split('_')
-        .filter(|w| !w.is_empty())
-        .enumerate()
-        .map(|(i, w)| match w {
-            "os" => "OS".into(),
-            "cpu" => "CPU".into(),
-            "ram" => "RAM".into(),
-            "gpu" => "GPU".into(),
-            "gpus" => "GPUs".into(),
-            "vram" => "VRAM".into(),
-            "bios" => "BIOS".into(),
-            "usb" => "USB".into(),
-            "id" => "ID".into(),
-            "pnp" => "PnP".into(),
-            w if i == 0 => {
-                let mut c = w.chars();
-                c.next()
-                    .map(|f| f.to_uppercase().chain(c).collect())
-                    .unwrap_or_default()
-            }
-            w => w.to_string(),
+    /// Reads the report (blocking: WMI, registry).
+    fn run(self) -> Result<ReportData> {
+        Ok(match self {
+            Report::Info => ReportData::Info(Box::new(psys::info()?)),
+            Report::Usb => ReportData::Usb(psys::usb_devices()?),
+            Report::Disks => ReportData::Disks(psys::disks()?),
+            Report::Monitors => ReportData::Monitors(psys::monitors()?),
+            Report::Battery => ReportData::Battery(psys::battery()?),
+            Report::Startup => ReportData::Startup(psys::startup_entries()?),
         })
-        .collect();
-    words.join(" ")
-}
-
-/// A scalar (or a list of scalars) as text, with the unit its key names.
-fn value_text(key: &str, v: &Value) -> String {
-    match v {
-        Value::Null => "—".into(),
-        Value::Bool(true) => "yes".into(),
-        Value::Bool(false) => "no".into(),
-        Value::String(t) => t.clone(),
-        Value::Number(n) => {
-            let f = n.as_f64().unwrap_or(f64::NAN);
-            match n.as_u64() {
-                Some(u) if key.ends_with("_bytes") => size_text(u),
-                Some(u) if key == "uptime_s" => uptime_text(u),
-                _ if key.ends_with("_pct") && f.is_finite() => format!("{f:.0} %"),
-                _ if key.ends_with("_mhz") => format!("{n} MHz"),
-                _ if key.ends_with("_mwh") => format!("{n} mWh"),
-                _ if key.ends_with("_min") => format!("{n} min"),
-                _ if key.ends_with("_hz") => format!("{n} Hz"),
-                _ if key.ends_with("_c") => format!("{n} °C"),
-                _ => n.to_string(),
-            }
-        }
-        Value::Array(items) if items.iter().all(is_scalar) => items
-            .iter()
-            .map(|x| value_text(key, x))
-            .collect::<Vec<_>>()
-            .join(", "),
-        // A nested value in a table cell: its fields on one line.
-        Value::Array(_) | Value::Object(_) => match v {
-            Value::Object(m) => m
-                .iter()
-                .map(|(k, x)| format!("{} {}", label(k), value_text(k, x)))
-                .collect::<Vec<_>>()
-                .join(", "),
-            _ => format!("{} items", v.as_array().map_or(0, Vec::len)),
-        },
     }
 }
 
-fn is_scalar(v: &Value) -> bool {
-    !matches!(v, Value::Array(_) | Value::Object(_))
+/// What a report read.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ReportData {
+    Info(Box<SystemInfo>),
+    Usb(Vec<UsbDevice>),
+    Disks(DisksReport),
+    Monitors(MonitorsReport),
+    /// `None`: a desktop.
+    Battery(Option<BatteryInfo>),
+    Startup(Vec<StartupEntry>),
 }
 
-/// A value shown on one line: a scalar or a list of scalars.
-fn is_flat(v: &Value) -> bool {
-    match v {
-        Value::Array(items) => !items.is_empty() && items.iter().all(is_scalar),
-        v => is_scalar(v),
+/// A report laid out for an area `width` columns wide.
+pub fn report_lines(data: &ReportData, width: u16) -> Vec<Line<'static>> {
+    match data {
+        ReportData::Info(i) => info_lines(i, width),
+        ReportData::Usb(d) => usb_lines(d, width),
+        ReportData::Disks(d) => disks_lines(d, width),
+        ReportData::Monitors(m) => monitors_lines(m, width),
+        ReportData::Battery(b) => battery_lines(b.as_ref()),
+        ReportData::Startup(e) => startup_lines(e, width),
     }
 }
 
-/// Lays out a report's JSON: an object's flat fields as pairs (in order), then its nested
-/// objects and lists under headings; a list of objects as a table.
-pub fn report_lines(v: &Value) -> Vec<ReportLine> {
-    let mut out = Vec::new();
-    push(None, v, &mut out);
-    if out.is_empty() {
-        out.push(ReportLine::Note("Nothing to report".into()));
-    }
-    out
+/// A plain row of [`rows_lines`].
+fn row(key: &str, value: impl Into<String>) -> (String, String, Option<Level>) {
+    (key.to_string(), value.into(), None)
 }
 
-fn push(key: Option<&str>, v: &Value, out: &mut Vec<ReportLine>) {
-    match v {
-        Value::Object(map) => {
-            if let Some(k) = key {
-                out.push(ReportLine::Heading(label(k)));
-            }
-            for (k, x) in map.iter().filter(|(_, x)| is_flat(x)) {
-                out.push(ReportLine::Pair(label(k), value_text(k, x)));
-            }
-            for (k, x) in map.iter().filter(|(_, x)| !is_flat(x)) {
-                push(Some(k), x, out);
-            }
-        }
-        Value::Array(items) => {
-            if let Some(k) = key {
-                out.push(ReportLine::Heading(label(k)));
-            }
-            if items.is_empty() {
-                out.push(ReportLine::Note("None".into()));
-            } else if let Some(Value::Object(first)) = items.first()
-                && items.iter().all(Value::is_object)
-            {
-                let keys: Vec<&String> = first.keys().collect();
-                out.push(ReportLine::Table {
-                    header: keys.iter().map(|k| label(k).to_uppercase()).collect(),
-                    rows: items
-                        .iter()
-                        .map(|item| {
-                            keys.iter()
-                                .map(|k| {
-                                    item.get(k.as_str())
-                                        .map_or_else(String::new, |x| value_text(k, x))
-                                })
-                                .collect()
-                        })
-                        .collect(),
-                });
-            } else {
-                for item in items {
-                    push(None, item, out);
-                }
-            }
-        }
-        Value::Null if key.is_none() => {}
-        v => out.push(ReportLine::Pair(
-            key.map(label).unwrap_or_default(),
-            value_text(key.unwrap_or(""), v),
-        )),
+/// A blank row: a separator between groups of rows.
+fn gap() -> (String, String, Option<Level>) {
+    (String::new(), String::new(), None)
+}
+
+/// A section title, after a blank line unless it opens the report.
+fn heading(lines: &mut Vec<Line<'static>>, title: &str) {
+    if lines.last().is_some_and(|l| l.width() > 0) {
+        lines.push(Line::default());
     }
+    lines.push(Line::from(b(title, BLUE)));
 }
 
 /// `t` cut to `w` chars (with `…`), padded to `w`.
@@ -253,45 +136,395 @@ fn fit(t: &str, w: usize) -> String {
     }
 }
 
-/// The report as lines for a `Paragraph`.
-fn to_lines(report: &[ReportLine]) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    for item in report {
-        match item {
-            ReportLine::Heading(h) => {
-                if !lines.is_empty() {
-                    lines.push(Line::default());
-                }
-                lines.push(Line::from(b(h.clone(), BLUE)));
-            }
-            ReportLine::Pair(k, v) => {
-                lines.push(kv(&fit(k, LABEL_W - 1), LABEL_W, vec![s(v.clone(), FG)]))
-            }
-            ReportLine::Note(t) => lines.push(dim_line(t.clone())),
-            ReportLine::Table { header, rows } => {
-                let widths: Vec<usize> = (0..header.len())
-                    .map(|c| {
-                        rows.iter()
-                            .filter_map(|r| r.get(c))
-                            .chain(std::iter::once(&header[c]))
-                            .map(|t| t.chars().count())
-                            .max()
-                            .unwrap_or(0)
-                            .min(COL_MAX)
-                    })
-                    .collect();
-                let row = |cells: &[String], c| {
-                    let text: Vec<String> =
-                        cells.iter().zip(&widths).map(|(t, &w)| fit(t, w)).collect();
-                    Line::from(s(text.join("  "), c))
-                };
-                lines.push(row(header, FAINT));
-                for r in rows {
-                    lines.push(row(r, FG));
-                }
-            }
-        }
+/// A table: the `header` in [`FAINT`], then one line per row of colored cells. Columns
+/// take their widest cell (at most [`COL_MAX`], except the `flex` one); when the table
+/// is wider than `width`, the `flex` column gives way first, then the widest others.
+fn table(
+    header: &[&str],
+    rows: &[Vec<(String, Color)>],
+    width: u16,
+    flex: usize,
+) -> Vec<Line<'static>> {
+    let n = header.len();
+    let mut widths: Vec<usize> = (0..n)
+        .map(|c| {
+            let w = rows
+                .iter()
+                .filter_map(|r| r.get(c))
+                .map(|(t, _)| t.chars().count())
+                .chain(std::iter::once(header[c].chars().count()))
+                .max()
+                .unwrap_or(0);
+            if c == flex { w } else { w.min(COL_MAX) }
+        })
+        .collect();
+    let width = usize::from(width);
+    let total = |w: &[usize]| w.iter().sum::<usize>() + COL_GAP * n.saturating_sub(1);
+    let over = total(&widths).saturating_sub(width);
+    if let Some(f) = widths.get_mut(flex) {
+        *f = f.saturating_sub(over).max(COL_MIN.min(*f));
     }
+    while total(&widths) > width {
+        let Some((i, _)) = widths
+            .iter()
+            .enumerate()
+            .filter(|&(_, &w)| w > COL_MIN)
+            .max_by_key(|&(_, &w)| w)
+        else {
+            break;
+        };
+        widths[i] -= 1;
+    }
+    let line = |cells: Vec<(String, Color)>| {
+        let mut spans = Vec::with_capacity(n * 2);
+        for (c, ((t, color), &w)) in cells.into_iter().zip(&widths).enumerate() {
+            if c > 0 {
+                spans.push(Span::raw(" ".repeat(COL_GAP)));
+            }
+            // The last column is not padded: no trailing blanks.
+            let text = if c + 1 == n {
+                fit(&t, w).trim_end().to_string()
+            } else {
+                fit(&t, w)
+            };
+            spans.push(s(text, color));
+        }
+        Line::from(spans)
+    };
+    let mut lines = vec![line(
+        header.iter().map(|h| (h.to_string(), FAINT)).collect(),
+    )];
+    lines.extend(rows.iter().cloned().map(line));
+    lines
+}
+
+/// One line per volume: drive and label, the used share as a bar in its level's color,
+/// the percent, then `Used`, `Free` and `Total` (Disks.ps1's columns).
+fn volume_lines(volumes: &[Volume], width: u16) -> Vec<Line<'static>> {
+    if volumes.is_empty() {
+        return vec![dim_line("No fixed volumes")];
+    }
+    let label_w = volumes
+        .iter()
+        .map(|v| volume_label(&v.label).chars().count())
+        .max()
+        .unwrap_or(0);
+    let sizes: Vec<[String; 3]> = volumes
+        .iter()
+        .map(|v| {
+            [
+                disk_text(v.total_bytes.saturating_sub(v.free_bytes)),
+                disk_text(v.free_bytes),
+                disk_text(v.total_bytes),
+            ]
+        })
+        .collect();
+    // Each size column as wide as its widest value, so the bars and sizes line up.
+    let size_w: Vec<usize> = (0..3)
+        .map(|c| {
+            sizes
+                .iter()
+                .map(|z| z[c].chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    const KEYS: [&str; 3] = ["Used", "Free", "Total"];
+    let head_w = 4 + label_w + 2;
+    let sizes_total: usize = KEYS
+        .iter()
+        .zip(&size_w)
+        .map(|(k, w)| 2 + k.chars().count() + 1 + w)
+        .sum();
+    // `head`, the bar, ` 94%` (5) and the sizes.
+    let fixed = head_w + 5 + sizes_total;
+    let bar_w = u16::try_from(usize::from(width).saturating_sub(fixed))
+        .unwrap_or(u16::MAX)
+        .clamp(VOL_BAR_MIN, VOL_BAR_MAX);
+    volumes
+        .iter()
+        .zip(sizes)
+        .map(|(v, sizes)| {
+            let level = v
+                .used_pct
+                .is_finite()
+                .then(|| disk_level(v.used_pct.round()));
+            let c = level.map_or(FAINT, level_color);
+            let pct = if v.used_pct.is_finite() {
+                format!("{:>4}%", v.used_pct.round())
+            } else {
+                "    —".to_string()
+            };
+            let head = format!(
+                "{:<4}{:<w$}  ",
+                v.drive,
+                volume_label(&v.label),
+                w = label_w
+            );
+            let mut spans = vec![s(head, FG)];
+            spans.extend(bar(v.used_pct / 100.0, bar_w, c));
+            spans.push(s(pct, c));
+            for (i, ((k, t), w)) in KEYS.iter().zip(sizes).zip(&size_w).enumerate() {
+                spans.push(s(format!("  {k} "), DIM));
+                // The last value is not padded: no trailing blanks.
+                let t = if i + 1 == KEYS.len() {
+                    t
+                } else {
+                    format!("{t:<w$}")
+                };
+                spans.push(s(t, FG));
+            }
+            Line::from(spans)
+        })
+        .collect()
+}
+
+/// SysInfo.ps1's sections: identity, OS, CPU, RAM, GPUs, then the storage summary.
+fn info_lines(i: &SystemInfo, width: u16) -> Vec<Line<'static>> {
+    let headline = [
+        ("Host".to_string(), i.hostname.clone()),
+        ("Uptime".to_string(), uptime_text(i.os.uptime_s)),
+    ];
+    let machine = format!("{} {}", i.manufacturer, i.model);
+    let mut rows = vec![
+        row("Machine", machine.trim()),
+        row("Serial number", i.serial_number.clone()),
+        row("BIOS version", i.bios_version.clone()),
+        gap(),
+        row("OS", i.os.caption.clone()),
+        row(
+            "Version",
+            format!("{}  (build {})", i.os.version, i.os.build),
+        ),
+        row("Architecture", i.os.architecture.clone()),
+        row("Install date", i.os.install_date.as_deref().unwrap_or("—")),
+        gap(),
+        row("CPU", i.cpu.name.clone()),
+        row(
+            "Cores",
+            format!(
+                "{} physical / {} logical",
+                i.cpu.cores, i.cpu.logical_processors
+            ),
+        ),
+        row("Base speed", format!("{} MHz", i.cpu.base_mhz)),
+        gap(),
+        row("RAM", disk_text(i.ram.total_bytes)),
+    ];
+    for m in &i.ram.modules {
+        let speed = m
+            .speed_mhz
+            .map_or_else(|| "?".to_string(), |s| s.to_string());
+        rows.push(row(
+            "Slot",
+            format!(
+                "{} @ {speed} MHz  ({})",
+                disk_text(m.capacity_bytes),
+                m.manufacturer
+            ),
+        ));
+    }
+    for g in &i.gpus {
+        rows.push(gap());
+        rows.push(row("GPU", g.name.clone()));
+        rows.push(row(
+            "VRAM",
+            g.vram_bytes.map_or_else(|| "?".to_string(), disk_text),
+        ));
+        rows.push(row(
+            "Driver",
+            format!(
+                "{}  ({})",
+                g.driver_version,
+                g.driver_date.as_deref().unwrap_or("—")
+            ),
+        ));
+    }
+    let mut lines = rows_lines(&headline, &rows, width);
+    heading(&mut lines, "Storage");
+    lines.extend(volume_lines(&i.volumes, width));
+    lines
+}
+
+/// USB.ps1's devices: by class, then name. Every device listed is present and OK.
+fn usb_lines(devices: &[UsbDevice], width: u16) -> Vec<Line<'static>> {
+    if devices.is_empty() {
+        return vec![dim_line("No USB devices detected.")];
+    }
+    let rows: Vec<Vec<(String, Color)>> = group_usb(devices)
+        .into_iter()
+        .flat_map(|(class, names)| {
+            names
+                .into_iter()
+                .map(move |n| vec![(n, FG), (class.clone(), DIM), ("OK".to_string(), GREEN)])
+        })
+        .collect();
+    let mut lines = table(&["NAME", "CLASS", "STATUS"], &rows, width, 0);
+    lines.push(Line::default());
+    lines.push(dim_line(format!("{} USB devices", devices.len())));
+    lines
+}
+
+/// Disks.ps1: the physical disks (health in its color), then the volumes.
+fn disks_lines(r: &DisksReport, width: u16) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(b("Physical disks", BLUE))];
+    if r.physical.is_empty() {
+        lines.push(dim_line("Could not enumerate physical disks."));
+    } else {
+        let rows: Vec<Vec<(String, Color)>> = r
+            .physical
+            .iter()
+            .map(|d| {
+                let health = health_level(&d.health).map_or(DIM, level_color);
+                vec![
+                    (d.model.clone(), FG),
+                    (d.media_type.clone(), DIM),
+                    (disk_text(d.size_bytes), FG),
+                    (d.health.clone(), health),
+                    (
+                        d.temperature_c
+                            .map_or_else(|| "—".to_string(), |t| format!("{t} C")),
+                        DIM,
+                    ),
+                ]
+            })
+            .collect();
+        lines.extend(table(
+            &["MODEL", "TYPE", "SIZE", "HEALTH", "TEMP"],
+            &rows,
+            width,
+            0,
+        ));
+    }
+    heading(&mut lines, "Volumes");
+    lines.extend(volume_lines(&r.volumes, width));
+    lines
+}
+
+/// Monitors.ps1: each desktop screen, then the monitors' identity and best mode.
+fn monitors_lines(r: &MonitorsReport, width: u16) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    if r.screens.is_empty() {
+        lines.push(dim_line("No screens reported."));
+    }
+    for sc in &r.screens {
+        if !lines.is_empty() {
+            lines.push(Line::default());
+        }
+        let mut title = vec![b(format!("Monitor {}", sc.index), BLUE)];
+        if sc.primary {
+            title.push(s("  primary", CYAN));
+        }
+        lines.push(Line::from(title));
+        let hz = sc
+            .refresh_hz
+            .map(|h| format!(" @ {h} Hz"))
+            .unwrap_or_default();
+        let rows = [
+            row("Device", sc.device_name.clone()),
+            row("Resolution", format!("{} x {}{hz}", sc.width, sc.height)),
+            row("Position", format!("X={}  Y={}", sc.x, sc.y)),
+            row(
+                "Work area",
+                format!("{} x {}", sc.work_width, sc.work_height),
+            ),
+        ];
+        lines.extend(rows_lines(&[], &rows, width));
+    }
+    heading(&mut lines, "Physical monitors");
+    if r.physical.is_empty() {
+        lines.push(dim_line("No monitor identity reported."));
+    } else {
+        let rows: Vec<Vec<(String, Color)>> = r
+            .physical
+            .iter()
+            .map(|m| {
+                let best = m.best_mode.map_or_else(
+                    || "—".to_string(),
+                    |b| format!("{} x {} @ {} Hz", b.width, b.height, b.refresh_hz),
+                );
+                vec![
+                    (m.manufacturer.clone(), DIM),
+                    (m.model.clone(), FG),
+                    (m.serial.clone(), FG),
+                    (best, FG),
+                ]
+            })
+            .collect();
+        lines.extend(table(
+            &["MANUFACTURER", "MODEL", "SERIAL", "BEST MODE"],
+            &rows,
+            width,
+            1,
+        ));
+    }
+    lines
+}
+
+/// Battery.ps1: charge (bar and percent in its level), status, time left and health.
+fn battery_lines(b: Option<&BatteryInfo>) -> Vec<Line<'static>> {
+    let Some(b) = b else {
+        return vec![dim_line("No battery (desktop PC)")];
+    };
+    let pct = f64::from(b.charge_pct);
+    let mut rows = vec![
+        (
+            "Charge".to_string(),
+            format!("{}%", b.charge_pct),
+            Some(charge_level(pct)),
+        ),
+        row("Status", b.status.clone()),
+        row(
+            "Time",
+            b.runtime_min.map_or_else(
+                || "(calculating or plugged in)".to_string(),
+                |m| format!("{}h {}m remaining", m / 60, m % 60),
+            ),
+        ),
+    ];
+    if let Some(h) = b.health_pct {
+        let capacity = match (b.designed_capacity_mwh, b.full_charged_capacity_mwh) {
+            (Some(d), Some(f)) => format!("  (designed: {d} mWh / current: {f} mWh)"),
+            _ => String::new(),
+        };
+        rows.push((
+            "Health".to_string(),
+            format!("{h}%{capacity}"),
+            Some(battery_health_level(h)),
+        ));
+    }
+    let mut lines = rows_lines(&[], &rows, u16::MAX);
+    // The charge bar goes between the label and the percent.
+    if let Some(first) = lines.first_mut() {
+        let c = level_color(charge_level(pct));
+        let mut spans = bar(pct / 100.0, CHARGE_BAR, c);
+        spans.push(Span::raw(" "));
+        let at = 1.min(first.spans.len());
+        first.spans.splice(at..at, spans);
+    }
+    lines.push(Line::default());
+    lines.push(dim_line("Full report: powercfg /batteryreport"));
+    lines
+}
+
+/// Startup.ps1's entries: name, command (cut to the width) and where it is registered.
+fn startup_lines(entries: &[StartupEntry], width: u16) -> Vec<Line<'static>> {
+    if entries.is_empty() {
+        return vec![dim_line("No startup programs found.")];
+    }
+    let rows: Vec<Vec<(String, Color)>> = entries
+        .iter()
+        .map(|e| {
+            vec![
+                (e.name.clone(), FG),
+                (e.command.clone(), DIM),
+                (e.source.clone(), CYAN),
+            ]
+        })
+        .collect();
+    let mut lines = table(&["NAME", "COMMAND", "SOURCE"], &rows, width, 1);
+    lines.push(Line::default());
+    lines.push(dim_line(format!("{} startup entries", entries.len())));
     lines
 }
 
@@ -299,7 +532,7 @@ fn to_lines(report: &[ReportLine]) -> Vec<Line<'static>> {
 /// scroll of the one shown.
 pub struct Reports {
     pub list: ListState,
-    results: Vec<Task<Vec<ReportLine>>>,
+    results: Vec<Task<ReportData>>,
     pub scroll: usize,
 }
 
@@ -318,6 +551,14 @@ impl Default for Reports {
 impl Reports {
     fn selected(&self) -> usize {
         self.list.selected().unwrap_or(0).min(Report::ALL.len() - 1)
+    }
+
+    /// Shows `data` as report `i`'s last run (the screen printer).
+    #[cfg(test)]
+    pub fn set_done(&mut self, i: usize, data: ReportData) {
+        if let Some(t) = self.results.get_mut(i) {
+            t.status = Status::Done(data);
+        }
     }
 
     pub fn poll(&mut self) {
@@ -401,7 +642,7 @@ impl Reports {
                 report.title().to_lowercase()
             ))],
             Status::Failed(e) => vec![dim_line(e.clone())],
-            Status::Done(r) => to_lines(r),
+            Status::Done(r) => report_lines(r, body.width),
         };
         // Keep at least one screen of text.
         let max = lines.len().saturating_sub(usize::from(body.height));

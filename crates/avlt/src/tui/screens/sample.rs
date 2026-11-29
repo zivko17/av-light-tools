@@ -740,3 +740,94 @@ pub fn ndi_config() -> avlt_platform::ndi::NdiConfig {
         raw: None,
     }
 }
+
+/// The `sys disks` report of the sample machine: its volumes and two physical disks.
+pub fn disks_report() -> avlt_core::sys::model::DisksReport {
+    use avlt_core::sys::model::{DisksReport, PhysicalDisk};
+    let gb = 1u64 << 30;
+    let disk = |model: &str, media: &str, size: u64, health: &str, temp| PhysicalDisk {
+        model: model.into(),
+        media_type: media.into(),
+        size_bytes: size,
+        health: health.into(),
+        temperature_c: temp,
+    };
+    DisksReport {
+        physical: vec![
+            disk(
+                "Samsung SSD 990 PRO 1TB",
+                "SSD",
+                gb * 953,
+                "Healthy",
+                Some(41),
+            ),
+            disk("WDC WD40EFRX-68N32N0", "HDD", gb * 3726, "Warning", None),
+        ],
+        volumes: system_extras().volumes.ready().cloned().unwrap_or_default(),
+    }
+}
+
+/// The sample's screens plus what WMI says about the monitors behind them.
+pub fn monitors_report() -> avlt_core::sys::model::MonitorsReport {
+    use avlt_core::sys::model::PhysicalMonitor;
+    let mut r = monitors();
+    r.physical = vec![
+        PhysicalMonitor {
+            manufacturer: "DEL".into(),
+            model: "DELL U2723QE".into(),
+            serial: "7XK1PG3".into(),
+            best_mode: Some(DisplayMode {
+                width: 3840,
+                height: 2160,
+                refresh_hz: 60,
+            }),
+        },
+        PhysicalMonitor {
+            manufacturer: "SAM".into(),
+            model: "LS27A600U".into(),
+            serial: "H4ZR900123".into(),
+            best_mode: None,
+        },
+    ];
+    r
+}
+
+/// A laptop battery half charged, a little worn.
+pub fn battery() -> avlt_core::sys::model::BatteryInfo {
+    avlt_core::sys::model::BatteryInfo {
+        charge_pct: 46,
+        status_code: 1,
+        status: "Discharging".into(),
+        runtime_min: Some(134),
+        designed_capacity_mwh: Some(57_000),
+        full_charged_capacity_mwh: Some(47_310),
+        health_pct: Some(83.0),
+    }
+}
+
+/// Startup entries from the registry and the Startup folder.
+pub fn startup_entries() -> Vec<avlt_core::sys::model::StartupEntry> {
+    use avlt_core::sys::model::StartupEntry;
+    let e = |source: &str, name: &str, command: &str| StartupEntry {
+        source: source.into(),
+        name: name.into(),
+        command: command.into(),
+    };
+    vec![
+        e(
+            "HKLM Run",
+            "Focusrite Notifier",
+            r#""C:\Program Files\Focusrite\Focusrite Notifier\Focusrite Notifier.exe" --minimized --tray"#,
+        ),
+        e(
+            "HKCU Run",
+            "Stream Deck",
+            r#""C:\Program Files\Elgato\StreamDeck\StreamDeck.exe" --runinbk"#,
+        ),
+        e(
+            "Startup folder",
+            "NDI Access Manager",
+            r"C:\Program Files\NDI\NDI 6 Tools\Access Manager\Application.Network.AccessManager.exe",
+        ),
+    ]
+}

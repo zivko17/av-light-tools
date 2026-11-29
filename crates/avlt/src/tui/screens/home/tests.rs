@@ -150,3 +150,48 @@ fn home_s_without_adapter_is_a_notice() {
     assert!(footer.contains("No network adapter with IPv4"), "{footer}");
     assert_eq!(s.matches("No network adapter with IPv4").count(), 2, "{s}");
 }
+
+#[test]
+fn home_edid_wraps() {
+    use avlt_core::edid::check::{Finding, Severity};
+    let warn = "Preferred timing 3840x2160 at 60 Hz exceeds the HDMI 2.0 TMDS limit of the sink port today";
+    assert_eq!(warn.chars().count(), 90);
+    let finding = |severity, message: &str| Finding {
+        severity,
+        message: message.into(),
+        hint: None,
+    };
+    let mut e = sample::edid_summary(1, "DELL U2723QE", &sample::edid_256());
+    e.findings = vec![
+        finding(Severity::Warn, warn),
+        finding(Severity::Ok, "Checksums valid"),
+        finding(Severity::Warn, warn),
+    ];
+    let mut feeds = Feeds::default();
+    feeds.edid = crate::tui::feeds::Slot::Ready(vec![e]);
+    let s = crate::tui::test_util::draw_with(60, 7, |f| panels::edid(f, f.area(), &feeds, false));
+    let words: Vec<&str> = warn.split_whitespace().collect();
+    let mut warn_rows = 0;
+    for row in s.lines() {
+        // The panel's inside, without the borders: a warning's first line (`  ⚠ …`) or
+        // one of its continuations (indented under the text).
+        let inner: String = row.chars().skip(2).take(56).collect();
+        let text = match inner.strip_prefix("  ⚠ ") {
+            Some(t) => t,
+            None if inner.starts_with("    ") => &inner,
+            None => continue,
+        };
+        if text.trim().is_empty() {
+            continue;
+        }
+        warn_rows += 1;
+        for w in text.split_whitespace() {
+            assert!(words.contains(&w), "{w:?} cut mid-word\n{s}");
+        }
+    }
+    assert!(warn_rows >= 2, "the warning is not wrapped\n{s}");
+    assert!(s.contains("Checksums valid"), "{s}");
+    assert!(s.contains("+1 more"), "{s}");
+    // Each line stays inside the panel.
+    assert!(s.lines().all(|l| l.chars().count() == 60), "{s}");
+}

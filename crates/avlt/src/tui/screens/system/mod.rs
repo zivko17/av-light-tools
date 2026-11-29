@@ -31,7 +31,7 @@ pub use overlays::Overlay;
 pub(crate) use overlays::overlay_box;
 pub use procs::{KillRequest, ProcSort, kill_request};
 #[cfg(test)]
-use reports::{ReportLine, report_lines};
+use reports::{ReportData, report_lines};
 
 use crate::jobs::{Job, Msg, Runner, Status, Task};
 use crate::tui::app::{Cx, Notice, Tab};

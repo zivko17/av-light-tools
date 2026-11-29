@@ -43,7 +43,7 @@ pub fn size_text(bytes: u64) -> String {
 }
 
 /// A disk size, short: `56 GB`, `2.3 TB`, `4 TB`, `9.5 GB`.
-fn disk_text(bytes: u64) -> String {
+pub(super) fn disk_text(bytes: u64) -> String {
     let g = gib(bytes);
     let short = |v: f64, unit: &str| {
         if v >= 10.0 || (v - v.round()).abs() < 0.05 {
@@ -498,6 +498,6 @@ fn render_disks(f: &mut Frame, area: Rect, extras: &Extras) {
 }
 
 /// A volume label cut to its column.
-fn volume_label(label: &str) -> String {
+pub(super) fn volume_label(label: &str) -> String {
     label.chars().take(10).collect()
 }
