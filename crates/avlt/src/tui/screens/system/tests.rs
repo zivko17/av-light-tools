@@ -805,3 +805,96 @@ fn mouse_selects_rows() {
     assert_eq!(scr.pending_kill(), None);
     assert!(cx.effects.is_empty() && !scr.busy());
 }
+
+/// Where `text` is drawn: (column, row).
+fn at_text(s: &str, text: &str) -> (u16, u16) {
+    let (y, line) = s
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains(text))
+        .unwrap_or_else(|| panic!("no {text:?} in\n{s}"));
+    let x = line[..line.find(text).unwrap()].chars().count();
+    (u16::try_from(x).unwrap(), u16::try_from(y).unwrap())
+}
+
+fn mouse_at(kind: MouseEventKind, (column, row): (u16, u16)) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+#[test]
+fn services_click_and_wheel_pick_the_service() {
+    let r = runner();
+    let mut cx = Cx {
+        runner: &r,
+        admin: true,
+        effects: Vec::new(),
+        notice: None,
+    };
+    let click = MouseEventKind::Down(MouseButton::Left);
+    // A click on DanteVSC, a frame, Enter: the dialog names DanteVSC.
+    let (mut scr, feeds) = sample_screen();
+    press_as(&mut scr, &feeds, &r, true, &[ch('a')]);
+    let s = draw(&mut scr, &feeds, 170, 48);
+    scr.on_mouse(mouse_at(click, at_text(&s, "DanteVSC")), &feeds, &mut cx);
+    draw(&mut scr, &feeds, 170, 48);
+    press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Enter)]);
+    let s = draw(&mut scr, &feeds, 170, 48);
+    assert!(s.contains("Restart Dante Virtual Soundcard?"), "{s}");
+    // The wheel moves it too (from the first row down to the last).
+    let (mut scr, feeds) = sample_screen();
+    press_as(&mut scr, &feeds, &r, true, &[ch('a')]);
+    let s = draw(&mut scr, &feeds, 170, 48);
+    let on = at_text(&s, "Audiosrv");
+    scr.on_mouse(mouse_at(MouseEventKind::ScrollDown, on), &feeds, &mut cx);
+    draw(&mut scr, &feeds, 170, 48);
+    press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Enter)]);
+    assert_eq!(
+        scr.confirm.as_ref().map(|c| c.action.clone()),
+        Some(SysAction::RestartService("DanteVSC".into()))
+    );
+    assert!(cx.effects.is_empty() && !scr.busy());
+}
+
+#[test]
+fn mode_and_reports_clicks_stick() {
+    let r = runner();
+    let mut cx = Cx {
+        runner: &r,
+        admin: false,
+        effects: Vec::new(),
+        notice: None,
+    };
+    let click = MouseEventKind::Down(MouseButton::Left);
+    // Display mode: a click on Display 2, a frame, Enter: its resolutions.
+    let (mut scr, feeds) = sample_screen();
+    press(&mut scr, &feeds, &r, &[ch('m')]);
+    let s = draw(&mut scr, &feeds, 170, 48);
+    scr.on_mouse(
+        mouse_at(click, at_text(&s, "Barco E2 Input")),
+        &feeds,
+        &mut cx,
+    );
+    draw(&mut scr, &feeds, 170, 48);
+    press(&mut scr, &feeds, &r, &[key(KeyCode::Enter)]);
+    let s = draw(&mut scr, &feeds, 170, 48);
+    assert!(s.contains("Resolution · Display 2"), "{s}");
+    // Reports: a click on USB devices stays after a frame.
+    let (mut scr, feeds) = sample_screen();
+    press(&mut scr, &feeds, &r, &[ch('i')]);
+    let s = draw(&mut scr, &feeds, 170, 48);
+    scr.on_mouse(mouse_at(click, at_text(&s, "USB devices")), &feeds, &mut cx);
+    draw(&mut scr, &feeds, 170, 48);
+    assert_eq!(scr.reports.list.selected(), Some(1));
+    // The wheel moves the selection and puts the report back at its top.
+    scr.reports.scroll = 5;
+    let on = at_text(&s, "USB devices");
+    scr.on_mouse(mouse_at(MouseEventKind::ScrollDown, on), &feeds, &mut cx);
+    assert_eq!(scr.reports.scroll, 0);
+    draw(&mut scr, &feeds, 170, 48);
+    assert_ne!(scr.reports.list.selected(), Some(1));
+}

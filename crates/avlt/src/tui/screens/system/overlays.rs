@@ -304,27 +304,42 @@ impl SystemScreen {
         ));
     }
 
-    /// A click on an overlay row selects it; the wheel moves the selection.
-    pub(super) fn overlay_mouse(&mut self, m: MouseEvent) {
+    /// A click on an overlay row selects it; the wheel moves the selection. In the
+    /// services box the new row's service becomes the one Enter restarts (the list is
+    /// kept on it by name); in the reports box the report shown starts at its top.
+    pub(super) fn overlay_mouse(&mut self, m: MouseEvent, feeds: &Feeds) {
         let list = match self.overlay {
             Some(Overlay::Reports) => &mut self.reports.list,
             Some(_) => &mut self.overlay_list,
             None => return,
         };
         let len = self.overlay_len;
+        let before = list.selected();
+        let mut clicked = false;
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if self.overlay_body.contains(Position::new(m.column, m.row))
                     && let Some(row) = list.row_at(self.overlay_body, m.row, len)
                 {
                     list.select(Some(row));
-                    if matches!(self.overlay, Some(Overlay::Reports)) {
-                        self.reports.scroll = 0;
-                    }
+                    clicked = true;
                 }
             }
             MouseEventKind::ScrollDown => list.move_by(WHEEL_ROWS, len),
             MouseEventKind::ScrollUp => list.move_by(-WHEEL_ROWS, len),
+            _ => return,
+        }
+        let moved = clicked || list.selected() != before;
+        match self.overlay {
+            Some(Overlay::Reports) if moved => self.reports.scroll = 0,
+            Some(Overlay::Services) => {
+                let services = feeds.audio_services.ready().map_or(&[][..], Vec::as_slice);
+                self.service_sel = self
+                    .overlay_list
+                    .selected()
+                    .and_then(|i| services.get(i))
+                    .map(|s| s.name.clone());
+            }
             _ => {}
         }
     }

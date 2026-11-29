@@ -667,7 +667,7 @@ impl SystemScreen {
             return;
         }
         if self.overlay.is_some() {
-            return self.overlay_mouse(m);
+            return self.overlay_mouse(m, feeds);
         }
         let visible = self.sync(feeds);
         let len = visible.len();
