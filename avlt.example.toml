@@ -38,5 +38,5 @@
 # Terminal UI settings.
 #
 # [tui]
-# watch = ["192.168.1.20", "1.1.1.1"]   # latency targets on Home (default: gateway + 1.1.1.1)
+# watch = ["192.168.1.20", "1.1.1.1"]   # latency targets on Home, pinged after the gateway (default: gateway + 1.1.1.1)
 # graphs = "braille"                   # or "block"; default: braille in Windows Terminal, block elsewhere

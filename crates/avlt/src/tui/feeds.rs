@@ -150,16 +150,21 @@ pub struct EdidSummary {
     pub findings: Vec<Finding>,
 }
 
-/// The latency targets: `[tui] watch` when set, else the gateway (if any) and 1.1.1.1.
+/// The latency targets: the gateway (if any) first, then `[tui] watch`, or 1.1.1.1 when
+/// `watch` is empty. Entries are trimmed and each host appears once.
 pub fn watch_targets(cfg: &TuiConfig, gateway: Option<Ipv4Addr>) -> Vec<String> {
-    if !cfg.watch.is_empty() {
-        return cfg.watch.clone();
+    let extra: Vec<String> = if cfg.watch.is_empty() {
+        vec![DEFAULT_TARGET.to_string()]
+    } else {
+        cfg.watch.iter().map(|h| h.trim().to_string()).collect()
+    };
+    let mut targets: Vec<String> = Vec::new();
+    for host in gateway.map(|g| g.to_string()).into_iter().chain(extra) {
+        if !host.is_empty() && !targets.contains(&host) {
+            targets.push(host);
+        }
     }
-    gateway
-        .map(|g| g.to_string())
-        .into_iter()
-        .chain(std::iter::once(DEFAULT_TARGET.to_string()))
-        .collect()
+    targets
 }
 
 /// Sets each track's address from the resolved targets (matched by host).
@@ -617,7 +622,14 @@ mod tests {
             watch: vec!["a".into()],
             ..TuiConfig::default()
         };
-        assert_eq!(watch_targets(&cfg, gw), ["a"]);
+        assert_eq!(watch_targets(&cfg, gw), ["192.168.1.1", "a"]);
+        assert_eq!(watch_targets(&cfg, None), ["a"]);
+        // The gateway is not pinged twice when the config also lists it.
+        let cfg = TuiConfig {
+            watch: vec!["192.168.1.1".into(), "a".into(), " a ".into()],
+            ..TuiConfig::default()
+        };
+        assert_eq!(watch_targets(&cfg, gw), ["192.168.1.1", "a"]);
     }
 
     fn round(ms: Option<u64>) -> PingRound {

@@ -111,7 +111,7 @@ Settings go in an optional `[tui]` table of `avlt.toml`:
 
 | Key | Meaning |
 |-----|---------|
-| `watch` | Latency targets shown on Home, e.g. `["192.168.1.20", "1.1.1.1"]` (default: gateway + `1.1.1.1`) |
+| `watch` | Extra latency targets shown on Home after the gateway, e.g. `["192.168.1.20", "1.1.1.1"]` (default: gateway + `1.1.1.1`) |
 | `graphs` | `"braille"` or `"block"`. Default: braille in Windows Terminal, block elsewhere |
 
 On the classic Windows 10 console (conhost) braille glyphs are often missing, so
