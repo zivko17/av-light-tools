@@ -190,6 +190,7 @@ const MEDIA_FORM_KEYS: &[(&str, &str)] = &[
 const MEDIA_QUEUE_KEYS: &[(&str, &str)] = &[
     ("↑↓", "job"),
     ("x", "cancel"),
+    ("c", "clear ended"),
     ("Enter", "form"),
     ("Esc", "list"),
     ("PgUp/PgDn", "scroll"),

@@ -239,7 +239,8 @@ fn form_builds_the_gui_operations() {
         Ok(Request::Probe(PathBuf::from("song.wav")))
     );
     // The rate names are the rates.
-    for (name, rate) in RATE_NAMES.iter().zip(SAMPLE_RATES) {
+    assert_eq!(rate_names().len(), SAMPLE_RATES.len());
+    for (name, rate) in rate_names().iter().zip(SAMPLE_RATES) {
         assert_eq!(*name, format!("{rate} Hz"));
     }
     assert!(request(OpKind::Convert, &form(OpKind::Convert)).is_err());
@@ -354,7 +355,8 @@ fn done_report_lists_failures() {
     let mut scr = screen(ops(ffmpeg_ok, a_ok), input.path(), out.path());
     scr.handle(key(KeyCode::Enter), &mut cx(&r));
     let n = wait_until(&mut scr, &r, |s| !s.busy()).unwrap();
-    let want = format!("Done: 1 ok, 1 failed → {}", out.path().display());
+    let label = format!("Convert · {}", file_name(input.path()));
+    let want = format!("{label}: Done: 1 ok, 1 failed → {}", out.path().display());
     assert_eq!(n.text, want);
     assert_eq!(n.level, Some(Level::Bad));
     let s = draw_with(170, 48, |f| scr.render(f, f.area()));
@@ -406,7 +408,10 @@ fn queue_runs_one_at_a_time() {
     scr.media_mut().sel.select(Some(0));
     scr.media_mut().cancel_selected();
     wait_until(&mut scr, &r, |s| running(&s.media().jobs[1].state));
-    assert_eq!(scr.media().jobs[0].state, JobState::Cancelled);
+    assert!(matches!(
+        scr.media().jobs[0].state,
+        JobState::Cancelled(Some(_))
+    ));
 }
 
 #[test]
@@ -429,10 +434,13 @@ fn cancel_marks_job() {
         KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
         &mut c,
     );
-    assert_eq!(scr.media().jobs[1].state, JobState::Cancelled);
+    assert_eq!(scr.media().jobs[1].state, JobState::Cancelled(None));
     // `x` on the running one: it stops, then it is cancelled and nothing is busy.
     scr.handle(key(KeyCode::Up), &mut c);
-    wait_until(&mut scr, &r, |s| running(&s.media().jobs[0].state));
+    // Once it is on its file (so the cancel kills "ffmpeg").
+    wait_until(&mut scr, &r, |s| {
+        matches!(&s.media().jobs[0].state, JobState::Running { total: 1, .. })
+    });
     scr.handle(
         KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE),
         &mut c,
@@ -440,12 +448,19 @@ fn cancel_marks_job() {
     assert!(
         c.notice
             .as_ref()
-            .is_some_and(|n| n.text.starts_with("Cancelling"))
+            .is_some_and(|n| n.text == "Convert · a.wav: Cancelling…")
     );
     assert!(scr.media().jobs[0].cancelling);
     let n = wait_until(&mut scr, &r, |s| !s.busy()).unwrap();
-    assert!(n.text.starts_with("Cancelled"), "{n:?}");
-    assert_eq!(scr.media().jobs[0].state, JobState::Cancelled);
+    assert!(
+        n.text
+            .starts_with("Convert · a.wav: Cancelled after 1/1 → "),
+        "{n:?}"
+    );
+    assert!(matches!(
+        scr.media().jobs[0].state,
+        JobState::Cancelled(Some(_))
+    ));
     assert!(!scr.busy());
     let s = draw_with(170, 48, |f| scr.render(f, f.area()));
     assert!(s.contains("cancelled"), "{s}");
@@ -459,6 +474,78 @@ fn cancel_marks_job() {
             .as_ref()
             .is_some_and(|n| n.text.starts_with("Nothing"))
     );
+}
+
+static PARTIAL_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts its calls; blocks on the first file until cancelled.
+fn counted(f: &Path, op: &MediaOp, input: &Path, dir: &Path, cancel: &AtomicBool) -> JobResult {
+    PARTIAL_CALLS.fetch_add(1, Ordering::SeqCst);
+    blocks(f, op, input, dir, cancel)
+}
+
+#[test]
+fn cancel_keeps_partial_report() {
+    let input = tempfile::tempdir().unwrap();
+    for name in ["a.wav", "b.wav", "c.wav"] {
+        std::fs::write(input.path().join(name), b"x").unwrap();
+    }
+    let out = tempfile::tempdir().unwrap();
+    let r = runner();
+    let mut scr = screen(ops(ffmpeg_ok, counted), input.path(), out.path());
+    scr.handle(key(KeyCode::Enter), &mut cx(&r));
+    wait_until(&mut scr, &r, |s| {
+        matches!(&s.media().jobs[0].state, JobState::Running { total: 3, .. })
+    });
+    scr.media_mut().cancel_selected();
+    let n = wait_until(&mut scr, &r, |s| !s.busy()).unwrap();
+    assert_eq!(
+        PARTIAL_CALLS.load(Ordering::SeqCst),
+        1,
+        "files 2 and 3 never ran"
+    );
+    let label = format!("Convert · {}", file_name(input.path()));
+    let head = format!("Cancelled after 1/3 → {}", out.path().display());
+    assert_eq!(n.text, format!("{label}: {head}"));
+    let JobState::Cancelled(Some(b)) = &scr.media().jobs[0].state else {
+        panic!("{:?}", states(&scr));
+    };
+    assert_eq!((b.total, b.cancelled), (3, true));
+    assert_eq!(b.report.files.len(), 1);
+    assert_eq!(b.report.files[0].input, input.path().join("a.wav"));
+    let s = draw_with(170, 48, |f| scr.render(f, f.area()));
+    for want in [head.as_str(), "✗ a.wav", "cancelled after 1/3"] {
+        assert!(s.contains(want), "missing {want:?}\n{s}");
+    }
+}
+
+#[test]
+fn clear_removes_only_ended_jobs() {
+    let input = tempfile::tempdir().unwrap();
+    let file = input.path().join("a.wav");
+    std::fs::write(&file, b"x").unwrap();
+    let r = runner();
+    let mut scr = screen(ops(ffmpeg_ok, a_ok), &file, input.path());
+    let mut c = cx(&r);
+    // One done, then a running one and two waiting; the last waiting one cancelled.
+    scr.handle(key(KeyCode::Enter), &mut c);
+    wait_until(&mut scr, &r, |s| !s.busy());
+    scr.media_mut().ops.run_job = blocks;
+    for _ in 0..3 {
+        scr.handle(key(KeyCode::Enter), &mut c);
+    }
+    scr.media_mut().cancel_selected();
+    scr.handle(key(KeyCode::Esc), &mut c);
+    scr.handle(key(KeyCode::Tab), &mut c);
+    scr.handle(key(KeyCode::Char('c')), &mut c);
+    assert_eq!(c.notice.as_ref().unwrap().text, "Cleared 2 ended jobs");
+    let st = states(&scr);
+    assert_eq!(st.len(), 2, "{st:?}");
+    assert!(running(st[0]) && *st[1] == JobState::Queued, "{st:?}");
+    assert!(scr.media().sel.selected().is_some_and(|i| i < 2));
+    scr.handle(key(KeyCode::Char('c')), &mut c);
+    assert_eq!(c.notice.as_ref().unwrap().text, "No ended jobs to clear");
+    assert_eq!(scr.media().jobs.len(), 2);
 }
 
 #[test]

@@ -22,6 +22,7 @@
 mod view;
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
 use avlt_core::media::{
@@ -88,8 +89,20 @@ impl OpKind {
     }
 }
 
-/// The sample rates of the Rate choices, as [`SAMPLE_RATES`].
-const RATE_NAMES: [&str; 4] = ["44100 Hz", "48000 Hz", "96000 Hz", "192000 Hz"];
+/// The names of the Rate choices: [`SAMPLE_RATES`] as `48000 Hz`.
+fn rate_names() -> Vec<&'static str> {
+    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    NAMES
+        .get_or_init(|| SAMPLE_RATES.iter().map(|r| format!("{r} Hz")).collect())
+        .iter()
+        .map(String::as_str)
+        .collect()
+}
+
+/// Option `i` of `all`; `None` past the end.
+fn pick<T: Copy>(all: &[T], i: usize) -> Option<T> {
+    all.get(i).copied()
+}
 const EXTRACT_FORMATS: [ExtractFormat; 4] = [
     ExtractFormat::Mp3,
     ExtractFormat::Flac,
@@ -122,7 +135,7 @@ pub fn form(kind: OpKind) -> Form {
         OpKind::Convert => {
             fields.push(choice("Preset", Preset::ALL.map(Preset::label).to_vec(), 0));
             let mut rates = vec!["keep"];
-            rates.extend(RATE_NAMES);
+            rates.extend(rate_names());
             fields.push(choice("Sample rate", rates, 0));
             fields.push(choice("Channels", vec!["keep", "mono", "stereo"], 0));
         }
@@ -139,7 +152,7 @@ pub fn form(kind: OpKind) -> Form {
         }
         OpKind::Resample => {
             let at = SAMPLE_RATES.iter().position(|&r| r == 48_000).unwrap_or(0);
-            fields.push(choice("Rate", RATE_NAMES.to_vec(), at));
+            fields.push(choice("Rate", rate_names(), at));
         }
         OpKind::Channels => {
             fields.push(choice("Layout", LAYOUTS.map(Channels::name).to_vec(), 1));
@@ -182,10 +195,11 @@ pub fn request(kind: OpKind, form: &Form) -> std::result::Result<Request, (usize
         return Err((PATH, "choose an input file or folder".to_string()));
     }
     let input = clean_path(raw);
+    let bad = |i: usize| move || (i, "not one of the options".to_string());
     let op = match kind {
         OpKind::Probe => return Ok(Request::Probe(input)),
         OpKind::Convert => MediaOp::Convert {
-            preset: Preset::ALL[form.choice(OPT).min(Preset::ALL.len() - 1)],
+            preset: pick(&Preset::ALL, form.choice(OPT)).ok_or_else(bad(OPT))?,
             sample_rate: form
                 .choice(OPT + 1)
                 .checked_sub(1)
@@ -208,9 +222,15 @@ pub fn request(kind: OpKind, form: &Form) -> std::result::Result<Request, (usize
                 end: (!end.is_empty()).then(|| end.to_string()),
             }
         }
-        OpKind::Extract => MediaOp::Extract(EXTRACT_FORMATS[form.choice(OPT).min(3)]),
-        OpKind::Resample => MediaOp::Resample(SAMPLE_RATES[form.choice(OPT).min(3)]),
-        OpKind::Channels => MediaOp::Channels(LAYOUTS[form.choice(OPT).min(1)]),
+        OpKind::Extract => {
+            MediaOp::Extract(pick(&EXTRACT_FORMATS, form.choice(OPT)).ok_or_else(bad(OPT))?)
+        }
+        OpKind::Resample => {
+            MediaOp::Resample(pick(&SAMPLE_RATES, form.choice(OPT)).ok_or_else(bad(OPT))?)
+        }
+        OpKind::Channels => {
+            MediaOp::Channels(pick(&LAYOUTS, form.choice(OPT)).ok_or_else(bad(OPT))?)
+        }
     };
     let out = form.text(form.fields.len().saturating_sub(1));
     let out_dir = (!out.trim().trim_matches('"').trim().is_empty()).then(|| clean_path(out));
@@ -279,15 +299,20 @@ pub fn file_name(path: &Path) -> String {
     )
 }
 
+/// What a job ends with: the report of the files it ran, out of `total`, and whether
+/// it was cancelled (then the files after the cancel never ran).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Batch {
+    pub report: MediaReport,
+    pub total: usize,
+    pub cancelled: bool,
+}
+
 /// One job, on the runner, as the GUI ran it: find ffmpeg, expand the input, pick and
 /// create the output folder, then each file in turn (checking the cancel flag before
-/// each), posting the progress. A cancelled job ends in an error.
-pub fn run_batch(
-    ops: MediaOps,
-    spec: &JobSpec,
-    tx: &Sender<Msg<MediaReport>>,
-) -> Result<MediaReport> {
-    let cancelled = || Error::Other("cancelled".into());
+/// each), posting the progress. A cancel stops before the next file and keeps the
+/// results so far; one before the first file (or a setup error) is an error.
+pub fn run_batch(ops: MediaOps, spec: &JobSpec, tx: &Sender<Msg<Batch>>) -> Result<Batch> {
     let ffmpeg = (ops.ffmpeg)()?;
     let inputs = media::collect_inputs(&spec.input)?;
     let dir = match &spec.out_dir {
@@ -299,7 +324,7 @@ pub fn run_batch(
     let mut results = Vec::with_capacity(inputs.len());
     for (i, file) in inputs.iter().enumerate() {
         if tx.cancelled() {
-            return Err(cancelled());
+            break;
         }
         tx.send(Msg::Progress {
             done: u64::try_from(i).unwrap_or(u64::MAX),
@@ -314,10 +339,15 @@ pub fn run_batch(
             tx.cancel_flag(),
         ));
     }
-    if tx.cancelled() {
-        return Err(cancelled());
+    let cancelled = tx.cancelled();
+    if cancelled && results.is_empty() {
+        return Err(Error::Other("cancelled".into()));
     }
-    Ok(MediaReport::new(spec.op.operation(), &dir, results))
+    Ok(Batch {
+        report: MediaReport::new(spec.op.operation(), &dir, results),
+        total: inputs.len(),
+        cancelled,
+    })
 }
 
 /// Where a job stands.
@@ -332,7 +362,8 @@ pub enum JobState {
     },
     Done(MediaReport),
     Failed(String),
-    Cancelled,
+    /// With the files it ran before the cancel, if any.
+    Cancelled(Option<Batch>),
 }
 
 /// A job of the queue.
@@ -343,7 +374,7 @@ pub struct MediaJob {
     pub state: JobState,
     /// `x` was pressed while it ran: it is stopping.
     pub cancelling: bool,
-    job: Option<Job<Msg<MediaReport>>>,
+    job: Option<Job<Msg<Batch>>>,
 }
 
 impl MediaJob {
@@ -413,6 +444,16 @@ pub fn done_text(r: &MediaReport) -> String {
     )
 }
 
+/// The line a cancelled job leaves: `Cancelled after 1/3 → D:\Out`.
+pub fn cancelled_text(b: &Batch) -> String {
+    format!(
+        "Cancelled after {}/{} → {}",
+        b.report.files.len(),
+        b.total,
+        b.report.output_dir.display()
+    )
+}
+
 impl MediaPane {
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn kind(&self) -> OpKind {
@@ -464,8 +505,9 @@ impl MediaPane {
     pub fn form_key(&mut self, key: KeyEvent, cx: &mut Cx) -> FormOutcome {
         match self.form_mut().handle(key) {
             FormOutcome::Changed => {
-                let picked = OpKind::ALL[self.form().choice(OP).min(OpKind::ALL.len() - 1)];
-                self.set_kind(picked);
+                if let Some(picked) = pick(&OpKind::ALL, self.form().choice(OP)) {
+                    self.set_kind(picked);
+                }
                 FormOutcome::Changed
             }
             FormOutcome::Submit => {
@@ -567,22 +609,27 @@ impl MediaPane {
                 (None, false) => continue,
             };
             job.job = None;
+            let label = &job.label;
             let (state, n) = match result {
                 Err(_) if job.cancelling => (
-                    JobState::Cancelled,
-                    notice(format!("Cancelled: {}", job.label), None),
+                    JobState::Cancelled(None),
+                    notice(format!("{label}: Cancelled"), None),
                 ),
-                Ok(r) => {
+                Ok(b) if b.cancelled => {
+                    let n = notice(format!("{label}: {}", cancelled_text(&b)), None);
+                    (JobState::Cancelled(Some(b)), n)
+                }
+                Ok(Batch { report: r, .. }) => {
                     let level = if r.failed == 0 {
                         Level::Good
                     } else {
                         Level::Bad
                     };
-                    let n = notice(done_text(&r), Some(level));
+                    let n = notice(format!("{label}: {}", done_text(&r)), Some(level));
                     (JobState::Done(r), n)
                 }
                 Err(e) => {
-                    let n = notice(format!("{}: {e}", job.label), Some(Level::Bad));
+                    let n = notice(format!("{label}: {e}"), Some(Level::Bad));
                     (JobState::Failed(e), n)
                 }
             };
@@ -602,22 +649,42 @@ impl MediaPane {
         let job = self.sel.selected().and_then(|i| self.jobs.get_mut(i))?;
         match job.state {
             JobState::Queued => {
-                job.state = JobState::Cancelled;
-                Some(notice(format!("Cancelled: {}", job.label), None))
+                job.state = JobState::Cancelled(None);
+                Some(notice(format!("{}: Cancelled", job.label), None))
             }
             JobState::Running { .. } if !job.cancelling => {
                 job.cancelling = true;
                 if let Some(h) = &job.job {
                     h.cancel();
                 }
-                Some(notice(format!("Cancelling: {}", job.label), None))
+                Some(notice(format!("{}: Cancelling…", job.label), None))
             }
             _ => Some(notice("Nothing to cancel: the job has ended", None)),
         }
     }
 
-    /// The queue's keys: `↑↓` (and `Home`/`End`) the job, `x` cancel, `PgUp`/`PgDn`
-    /// scroll the result; `true` when used.
+    /// `c`: removes the jobs that have ended (done, failed, cancelled); waiting and
+    /// running ones stay.
+    pub fn clear_ended(&mut self) -> Notice {
+        let sel = self.sel.selected().filter(|&i| i < self.jobs.len());
+        let kept_before = |end: usize| self.jobs[..end].iter().filter(|j| j.active()).count();
+        // The selection follows its job when it stays, else the next one kept.
+        let new_sel = sel.map(kept_before);
+        let before = self.jobs.len();
+        self.jobs.retain(MediaJob::active);
+        let removed = before - self.jobs.len();
+        self.sel.select(new_sel);
+        self.sel.clamp(self.jobs.len());
+        let text = match removed {
+            0 => "No ended jobs to clear".to_string(),
+            1 => "Cleared 1 ended job".to_string(),
+            n => format!("Cleared {n} ended jobs"),
+        };
+        notice(text, None)
+    }
+
+    /// The queue's keys: `↑↓` (and `Home`/`End`) the job, `x` cancel, `c` clear the
+    /// ended jobs, `PgUp`/`PgDn` scroll the result; `true` when used.
     pub fn queue_key(&mut self, key: KeyEvent, cx: &mut Cx) -> bool {
         let n = self.jobs.len();
         match key.code {
@@ -626,6 +693,7 @@ impl MediaPane {
             KeyCode::Home => self.sel.select_home(n),
             KeyCode::End => self.sel.select_end(n),
             KeyCode::Char('x') => cx.notice = self.cancel_selected(),
+            KeyCode::Char('c') => cx.notice = Some(self.clear_ended()),
             KeyCode::PageUp | KeyCode::PageDown => {
                 self.result.handle(key);
             }

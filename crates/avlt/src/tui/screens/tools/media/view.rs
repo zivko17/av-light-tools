@@ -8,7 +8,9 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::{JobState, MediaJob, MediaPane, OPT, OpKind, done_text, file_name};
+use super::{
+    Batch, JobState, MediaJob, MediaPane, OPT, OpKind, cancelled_text, done_text, file_name, pick,
+};
 use crate::cli::media::{format_duration, format_size};
 use crate::jobs::Status;
 use crate::tui::screens::network::edit::wrap;
@@ -80,7 +82,18 @@ fn wrapped(text: &str, width: u16, indent: usize, color: Color) -> Vec<Line<'sta
 /// then the files written.
 pub fn report_lines(r: &MediaReport, width: u16) -> Vec<Line<'static>> {
     let color = if r.failed == 0 { GREEN } else { RED };
-    let mut lines = wrapped(&done_text(r), width, 0, color);
+    files_lines(&done_text(r), color, r, width)
+}
+
+/// A cancelled job: "Cancelled after N/M → dir", then the files it ran, as
+/// [`report_lines`].
+pub fn cancelled_lines(b: &Batch, width: u16) -> Vec<Line<'static>> {
+    files_lines(&cancelled_text(b), AMBER, &b.report, width)
+}
+
+/// `head` in `color`, then the failed files with their reasons and the files written.
+fn files_lines(head: &str, color: Color, r: &MediaReport, width: u16) -> Vec<Line<'static>> {
+    let mut lines = wrapped(head, width, 0, color);
     let failed: Vec<_> = r.files.iter().filter(|f| !f.ok).collect();
     if !failed.is_empty() {
         lines.push(Line::default());
@@ -179,7 +192,7 @@ impl MediaPane {
     }
 
     fn notes(&self) -> Vec<&'static str> {
-        let preset = Preset::ALL[self.form().choice(OPT).min(Preset::ALL.len() - 1)];
+        let preset = pick(&Preset::ALL, self.form().choice(OPT)).unwrap_or(Preset::Mp3);
         notes(self.kind, preset)
     }
 
@@ -224,7 +237,7 @@ impl MediaPane {
     }
 
     fn render_queue(&mut self, f: &mut Frame, area: Rect, focus: bool) {
-        let hint = focus.then_some("x cancel · Enter form");
+        let hint = focus.then_some("x cancel · c clear · Enter form");
         let active = self.jobs.iter().filter(|j| j.active()).count();
         let title = if active > 0 {
             format!("QUEUE · {active}")
@@ -317,12 +330,19 @@ impl MediaPane {
             }
             JobState::Done(r) => lines.extend(report_lines(r, width)),
             JobState::Failed(e) => lines.extend(wrapped(e, width, 0, RED)),
-            JobState::Cancelled => lines.extend(wrapped(
-                "Cancelled. Files finished before stay; the partial output is removed.",
-                width,
-                0,
-                DIM,
-            )),
+            JobState::Cancelled(Some(b)) => {
+                lines.extend(cancelled_lines(b, width));
+                lines.push(Line::default());
+                lines.extend(wrapped(
+                    "The files after the cancel never ran; a partial output is removed.",
+                    width,
+                    0,
+                    DIM,
+                ));
+            }
+            JobState::Cancelled(None) => {
+                lines.extend(wrapped("Cancelled before any file ran.", width, 0, DIM))
+            }
         }
         lines
     }
@@ -337,7 +357,7 @@ fn job_lines(job: &MediaJob, marked: bool, selected: bool, width: u16) -> Vec<Li
         JobState::Done(r) if r.failed == 0 => ("✓", GREEN),
         JobState::Done(_) => ("!", AMBER),
         JobState::Failed(_) => ("✗", RED),
-        JobState::Cancelled => ("–", DIM),
+        JobState::Cancelled(_) => ("–", DIM),
     };
     let label_style = if selected {
         Style::new().fg(FG).bold()
@@ -378,7 +398,14 @@ fn job_lines(job: &MediaJob, marked: bool, selected: bool, width: u16) -> Vec<Li
             let first = e.lines().next().unwrap_or_default().to_string();
             Line::from(vec![s(pad, DIM), s(first, RED)])
         }
-        JobState::Cancelled => Line::from(vec![s(pad, DIM), s("cancelled", DIM)]),
+        JobState::Cancelled(None) => Line::from(vec![s(pad, DIM), s("cancelled", DIM)]),
+        JobState::Cancelled(Some(b)) => Line::from(vec![
+            s(pad, DIM),
+            s(
+                format!("cancelled after {}/{}", b.report.files.len(), b.total),
+                DIM,
+            ),
+        ]),
     };
     vec![first, second]
 }
