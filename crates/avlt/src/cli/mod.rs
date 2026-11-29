@@ -60,6 +60,8 @@ pub enum Command {
     Util(util::UtilCmd),
     /// Open the graphical interface
     Gui,
+    /// Open the terminal interface
+    Tui,
 }
 
 /// Dispatches a parsed command to its group.
@@ -73,6 +75,7 @@ pub fn run(command: Command, out: &Out) -> Result<()> {
         Command::Ndi(cmd) => ndi::run(cmd, out),
         Command::Util(cmd) => util::run(cmd, out),
         Command::Gui => crate::gui::run(),
+        Command::Tui => crate::tui::run(),
     }
 }
 

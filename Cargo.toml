@@ -26,6 +26,8 @@ ureq = { version = "3.5.2", default-features = false, features = ["native-tls"] 
 tempfile = "3.27.0"
 # Local time for timestamps (backup folder names, sample times); already in the tree via wmi.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+# Terminal UI; its crossterm re-export (`ratatui::crossterm`) drives the terminal.
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
 
 [profile.release]
 opt-level = "z"

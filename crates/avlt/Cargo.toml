@@ -17,6 +17,7 @@ serde.workspace = true
 # preserve_order: the GUI shows result fields in struct order, not sorted.
 serde_json = { workspace = true, features = ["preserve_order"] }
 chrono.workspace = true
+ratatui.workspace = true
 tokio = { workspace = true, features = ["signal", "sync", "rt"] }
 eframe = { workspace = true, default-features = false, features = ["default_fonts", "glow", "clipboard", "x11"] }
 
