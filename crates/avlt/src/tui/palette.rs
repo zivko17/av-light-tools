@@ -258,8 +258,9 @@ impl Palette {
         self.items.get(hit.item)
     }
 
-    /// Recomputes the hits for the query: by score, ties in index order. An empty query
-    /// lists the recent entries first, then the rest.
+    /// Recomputes the hits for the query: a title equal to the query (trimmed, any case)
+    /// first, then titles starting with it, then the rest by fuzzy score; ties in index
+    /// order. An empty query lists the recent entries first, then the rest.
     fn refilter(&mut self) {
         let query = self.input.value();
         self.hits = if query.is_empty() {
@@ -280,20 +281,38 @@ impl Palette {
                 })
                 .collect()
         } else {
-            let mut scored: Vec<(i32, Hit)> = self
+            let wanted = query.trim().to_lowercase();
+            let mut scored: Vec<(u8, i32, Hit)> = self
                 .items
                 .iter()
                 .enumerate()
                 .filter_map(|(item, e)| {
-                    let (score, highlight) = fuzzy_score(query, &e.title)
+                    // Exact title first, then titles starting with the query, then the rest
+                    // by fuzzy score.
+                    let title = e.title.to_lowercase();
+                    let tier = if title == wanted {
+                        0
+                    } else if !wanted.is_empty() && title.starts_with(&wanted) {
+                        1
+                    } else {
+                        2
+                    };
+                    let fuzzy = fuzzy_score(query, &e.title)
+                        .or_else(|| fuzzy_score(query.trim(), &e.title))
                         // A match in the detail only counts for half, with nothing to
                         // highlight in the title.
-                        .or_else(|| fuzzy_score(query, &e.detail).map(|(s, _)| (s / 2, vec![])))?;
-                    Some((score, Hit { item, highlight }))
+                        .or_else(|| fuzzy_score(query, &e.detail).map(|(s, _)| (s / 2, vec![])));
+                    let (score, highlight) = match fuzzy {
+                        Some(f) => f,
+                        None if tier < 2 => (0, Vec::new()),
+                        None => return None,
+                    };
+                    Some((tier, score, Hit { item, highlight }))
                 })
                 .collect();
-            scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
-            scored.into_iter().map(|(_, hit)| hit).collect()
+            // Stable: ties keep index order (tabs first).
+            scored.sort_by_key(|(tier, score, _)| (*tier, std::cmp::Reverse(*score)));
+            scored.into_iter().map(|(_, _, hit)| hit).collect()
         };
         self.list = ListState::default();
         self.list.clamp(self.hits.len());
@@ -565,6 +584,25 @@ mod tests {
         assert_eq!(e.detail, "IPv4 subnet calculator (CIDR)");
         assert_eq!(e.group, "calc");
         assert_eq!(e.target, Target::Tab(Tab::Tools));
+    }
+
+    #[test]
+    fn exact_title_ranks_first() {
+        let first = |q: &str| {
+            let mut p = Palette::new();
+            p.open();
+            typed(&mut p, q);
+            p.selected().cloned().unwrap()
+        };
+        let e = first("edid");
+        assert_eq!(
+            (e.title.as_str(), e.target),
+            ("EDID", Target::Tab(Tab::Edid))
+        );
+        assert_eq!(first("net scan").title, "net scan");
+        assert_eq!(first(" Net Scan ").title, "net scan", "trimmed, any case");
+        // Then titles starting with the query, before better fuzzy scores elsewhere.
+        assert!(first("edid d").title.starts_with("edid d"));
     }
 
     #[test]
