@@ -178,19 +178,22 @@ pub fn apply_ping_round(tracks: &mut [PingTrack], round: &PingRound) {
     }
 }
 
-/// Stores a traffic sample and feeds the RX (down) and TX (up) graphs.
+/// Stores a traffic sample and feeds the RX (down) and TX (up) graphs; an error clears
+/// the current rate (the graphs keep their history) until the next good sample.
 pub fn apply_traffic(
     traffic: &mut Option<SpeedSample>,
     rx_hist: &mut History,
     tx_hist: &mut History,
-    s: SpeedSample,
+    r: std::result::Result<SpeedSample, String>,
 ) {
-    rx_hist.push(s.down_bps);
-    tx_hist.push(s.up_bps);
-    *traffic = Some(s);
+    *traffic = r.ok().inspect(|s| {
+        rx_hist.push(s.down_bps);
+        tx_hist.push(s.up_bps);
+    });
 }
 
-/// Stores a telemetry sample (and feeds the CPU graph) or its error.
+/// Stores a telemetry sample (and feeds the CPU graph) or its error; the next good
+/// sample makes the slot `Ready` again.
 pub fn apply_telemetry(
     slot: &mut Slot<Telemetry>,
     cpu_hist: &mut History,
@@ -267,11 +270,13 @@ pub struct Feeds {
     /// The adapter the traffic job measures.
     traffic_adapter: Option<String>,
     next_periodic: Option<Instant>,
-    stopped: bool,
+    /// Started and not stopped: [`Feeds::on_tick`] starts jobs only then.
+    running: bool,
 }
 
 impl Default for Feeds {
-    /// Everything `Loading`, nothing running (screens' tests fill the fields by hand).
+    /// Everything `Loading`, nothing running and nothing started by ticks (screens' tests
+    /// fill the fields by hand).
     fn default() -> Self {
         Feeds {
             adapter: Slot::Loading,
@@ -293,7 +298,7 @@ impl Default for Feeds {
             net_pending: false,
             traffic_adapter: None,
             next_periodic: None,
-            stopped: false,
+            running: false,
         }
     }
 }
@@ -322,15 +327,13 @@ impl Feeds {
         poll_once(&mut j.audio_services, &mut self.audio_services);
         poll_once(&mut j.displays, &mut self.displays);
         poll_once(&mut j.ndi, &mut self.ndi);
-        poll_live(&mut j.traffic, |r| {
-            if let Ok(s) = r {
-                apply_traffic(&mut self.traffic, &mut self.rx_hist, &mut self.tx_hist, s);
-            }
+        poll_live(&j.traffic, |r| {
+            apply_traffic(&mut self.traffic, &mut self.rx_hist, &mut self.tx_hist, r);
         });
-        poll_live(&mut j.telemetry, |r| {
+        poll_live(&j.telemetry, |r| {
             apply_telemetry(&mut self.telemetry, &mut self.cpu_hist, r);
         });
-        poll_live(&mut j.top, |r| self.top = Slot::from_result(r));
+        poll_live(&j.top, |r| self.top = Slot::from_result(r));
         if let Some(job) = &j.pings {
             for m in job.drain() {
                 match m {
@@ -341,10 +344,10 @@ impl Feeds {
         }
     }
 
-    /// Starts what is due: pings and traffic once the adapter is known, and the periodic
-    /// reads every [`PERIODIC`].
+    /// Starts what is due: pings and traffic after each adapter read, and the periodic
+    /// reads (adapter included) every [`PERIODIC`]. Does nothing unless started.
     pub fn on_tick(&mut self, now: Instant, runner: &Runner) {
-        if self.stopped {
+        if !self.running {
             return;
         }
         if std::mem::take(&mut self.net_pending) {
@@ -356,16 +359,12 @@ impl Feeds {
         }
     }
 
-    /// `r`: reads the adapter (then pings and traffic), public IP, EDID and the periodic
-    /// feeds again, and restarts any live feed that stopped. Values stay on screen until
-    /// the new ones arrive; jobs still running are left alone.
+    /// `r`: reads the public IP, EDID and the periodic feeds (adapter included) again, and
+    /// starts the live feeds if they are not running. Values stay on screen until the new
+    /// ones arrive; jobs still running are left alone.
     pub fn refresh_all(&mut self, runner: &Runner) {
-        self.stopped = false;
+        self.running = true;
         let j = &mut self.jobs;
-        once(&mut j.adapter, runner, || {
-            let iface = crate::cli::env::load_config().ok().and_then(|c| c.iface);
-            pnet::default_adapter(iface.as_deref())
-        });
         once(&mut j.public_ip, runner, || {
             Ok(pnet::public_ip(PUBLIC_IP_TIMEOUT))
         });
@@ -394,20 +393,25 @@ impl Feeds {
     /// Cancels every job; nothing starts again until [`Feeds::refresh_all`].
     pub fn stop(&mut self) {
         self.jobs = Jobs::default();
-        self.stopped = true;
+        self.running = false;
     }
 
-    /// Audio, audio services, displays and NDI, each unless its last read still runs.
+    /// Adapter (a replugged cable or a new gateway shows up here), audio, audio
+    /// services, displays and NDI, each unless its last read still runs.
     fn start_periodic(&mut self, runner: &Runner) {
         let j = &mut self.jobs;
+        once(&mut j.adapter, runner, || {
+            let iface = crate::cli::env::load_config().ok().and_then(|c| c.iface);
+            pnet::default_adapter(iface.as_deref())
+        });
         once(&mut j.audio, runner, psys::audio_devices);
         once(&mut j.audio_services, runner, psys::audio_services);
         once(&mut j.displays, runner, psys::displays);
         once(&mut j.ndi, runner, ndi::services);
     }
 
-    /// After an adapter read: pings to the targets (restarted only when they changed or
-    /// the job ended) and traffic on the adapter (restarted when it changed or ended).
+    /// After an adapter read: pings to the targets (restarted when they changed, e.g. a
+    /// new gateway) and traffic on the adapter (restarted when its name changed).
     fn start_net(&mut self, runner: &Runner) {
         let adapter = self.adapter.ready();
         let gateway = adapter.and_then(|a| a.gateways.first().copied());
@@ -433,7 +437,7 @@ impl Feeds {
             self.jobs.traffic = Some(sample_every(
                 runner,
                 Duration::from_secs(1),
-                move || TrafficMeter::new(adapter),
+                move || TrafficMeter::new(adapter.clone()),
                 TrafficMeter::sample,
             ));
         }
@@ -469,68 +473,81 @@ fn poll_once<T>(job: &mut Option<Job<Msg<T>>>, slot: &mut Slot<T>) -> bool {
     finished
 }
 
-/// Hands a live job's samples (and its final error) to `apply`; a failed job is dropped
-/// so [`Feeds::refresh_all`] can start it again.
+/// Hands a live job's samples and errors to `apply`. Errors do not end the job (see
+/// [`sample_every`]), so the next good sample recovers the feed.
 fn poll_live<S>(
-    job: &mut Option<Job<LiveMsg<S>>>,
+    job: &Option<Job<LiveMsg<S>>>,
     mut apply: impl FnMut(std::result::Result<S, String>),
 ) {
-    let Some(j) = job else {
-        return;
-    };
-    let mut failed = false;
-    for m in j.drain() {
+    for m in job.as_ref().map(Job::drain).unwrap_or_default() {
         match m {
             LiveMsg::Sample(s) => apply(Ok(s)),
-            LiveMsg::Failed(e) => {
-                apply(Err(e));
-                failed = true;
-            }
+            LiveMsg::Failed(e) => apply(Err(e)),
         }
-    }
-    if failed {
-        *job = None;
     }
 }
 
-/// A blocking sampler: `open` once, then `sample` every `every` until cancelled or an
-/// error (posted as [`LiveMsg::Failed`], which ends the job).
+/// A blocking sampler on a fixed schedule: `open`, then `sample` every `every` (missed
+/// ticks are skipped) until cancelled. An error is posted as [`LiveMsg::Failed`] and the
+/// sampler is opened again at the next tick (a transient WMI/PDH hiccup, a pulled
+/// cable), except [`Error::Unsupported`], which ends the job: retrying cannot help.
 fn sample_every<S, P, O, F>(
     runner: &Runner,
     every: Duration,
-    open: O,
+    mut open: O,
     mut sample: F,
 ) -> Job<LiveMsg<S>>
 where
     S: Send + 'static,
-    O: FnOnce() -> Result<P> + Send + 'static,
+    O: FnMut() -> Result<P> + Send + 'static,
     F: FnMut(&mut P) -> Result<S> + Send + 'static,
 {
     runner.spawn_blocking(move |tx: Sender<LiveMsg<S>>| {
-        let mut sampler = match open() {
-            Ok(s) => s,
-            Err(e) => {
-                tx.send(LiveMsg::Failed(error_text(&e)));
-                return;
-            }
-        };
+        let mut sampler: Option<P> = None;
+        let mut due = Instant::now();
         loop {
-            let due = Instant::now() + every;
+            let r = match sampler.as_mut() {
+                Some(p) => sample(p).map(Some),
+                // The first sample measures from the open: nothing to post yet.
+                None => open().map(|p| {
+                    sampler = Some(p);
+                    None
+                }),
+            };
+            match r {
+                Ok(None) => {}
+                Ok(Some(s)) => {
+                    if !tx.send(LiveMsg::Sample(s)) {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    sampler = None;
+                    let fatal = matches!(e, Error::Unsupported);
+                    if !tx.send(LiveMsg::Failed(error_text(&e))) || fatal {
+                        return;
+                    }
+                }
+            }
+            due = next_due(due, every, Instant::now());
             while Instant::now() < due {
                 if tx.cancelled() {
                     return;
                 }
                 std::thread::sleep(CANCEL_CHECK.min(due.saturating_duration_since(Instant::now())));
             }
-            let (msg, end) = match sample(&mut sampler) {
-                Ok(s) => (LiveMsg::Sample(s), false),
-                Err(e) => (LiveMsg::Failed(error_text(&e)), true),
-            };
-            if !tx.send(msg) || end {
-                return;
-            }
         }
     })
+}
+
+/// The next tick after `due` on a fixed `every` schedule, skipping the ticks `now`
+/// already passed.
+fn next_due(due: Instant, every: Duration, now: Instant) -> Instant {
+    let mut next = due + every;
+    while next <= now {
+        next += every;
+    }
+    next
 }
 
 /// Resolves `hosts` (blocking DNS, off the async workers), then pings them all every
@@ -609,6 +626,8 @@ mod tests {
         assert_eq!(t.hist.last(), Some(12.0));
     }
 
+    // Linux has none of these; Windows reads the real machine.
+    #[cfg(not(windows))]
     #[test]
     fn feeds_unsupported_become_failed() {
         let runner = Runner::new(Arc::new(NoWake), "t").unwrap();
@@ -639,27 +658,22 @@ mod tests {
     }
 
     #[test]
-    fn traffic_feeds_both_graphs() {
+    fn traffic_error_then_recovery() {
         let mut f = Feeds::default();
-        apply_traffic(
-            &mut f.traffic,
-            &mut f.rx_hist,
-            &mut f.tx_hist,
-            speed(10.0, 2.0),
-        );
-        apply_traffic(
-            &mut f.traffic,
-            &mut f.rx_hist,
-            &mut f.tx_hist,
-            speed(30.0, 4.0),
-        );
+        let apply =
+            |f: &mut Feeds, r| apply_traffic(&mut f.traffic, &mut f.rx_hist, &mut f.tx_hist, r);
+        apply(&mut f, Ok(speed(10.0, 2.0)));
+        apply(&mut f, Err("unplugged".to_string()));
+        assert!(f.traffic.is_none(), "an error clears the rate");
+        assert_eq!(f.rx_hist.points(), [(0.0, 10.0)], "and keeps the graph");
+        apply(&mut f, Ok(speed(30.0, 4.0)));
         assert_eq!(f.rx_hist.points(), [(0.0, 10.0), (1.0, 30.0)]);
         assert_eq!(f.tx_hist.last(), Some(4.0));
         assert_eq!(f.traffic.map(|s| s.down_bps), Some(30.0));
     }
 
     #[test]
-    fn telemetry_error_keeps_the_graph() {
+    fn telemetry_error_then_recovery() {
         let mut f = Feeds::default();
         let t = Telemetry {
             time: "12:00:00".into(),
@@ -676,11 +690,16 @@ mod tests {
             net_down_bytes_per_s: 0.0,
             net_up_bytes_per_s: 0.0,
         };
-        apply_telemetry(&mut f.telemetry, &mut f.cpu_hist, Ok(t));
+        apply_telemetry(&mut f.telemetry, &mut f.cpu_hist, Ok(t.clone()));
         assert_eq!(f.telemetry.ready().map(|t| t.cpu_pct), Some(42.0));
         apply_telemetry(&mut f.telemetry, &mut f.cpu_hist, Err("gone".into()));
         assert_eq!(f.telemetry.failed(), Some("gone"));
         assert_eq!(f.cpu_hist.last(), Some(42.0));
+        // The next good sample recovers.
+        let next = Telemetry { cpu_pct: 7.0, ..t };
+        apply_telemetry(&mut f.telemetry, &mut f.cpu_hist, Ok(next));
+        assert_eq!(f.telemetry.ready().map(|t| t.cpu_pct), Some(7.0));
+        assert_eq!(f.cpu_hist.points(), [(0.0, 42.0), (1.0, 7.0)]);
     }
 
     #[test]
@@ -725,6 +744,29 @@ mod tests {
     }
 
     #[test]
+    fn next_due_keeps_a_fixed_schedule() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs(1);
+        assert_eq!(next_due(t0, s, t0 + Duration::from_millis(300)), t0 + s);
+        // A slow sample skips the missed ticks instead of drifting.
+        assert_eq!(
+            next_due(t0, s, t0 + Duration::from_millis(2500)),
+            t0 + 3 * s
+        );
+        assert_eq!(next_due(t0, s, t0 + s), t0 + 2 * s);
+    }
+
+    #[test]
+    fn default_feeds_start_nothing() {
+        let runner = Runner::new(Arc::new(NoWake), "t").unwrap();
+        let mut feeds = Feeds::default();
+        feeds.on_tick(Instant::now(), &runner);
+        assert!(feeds.jobs.adapter.is_none() && feeds.jobs.audio.is_none());
+    }
+
+    // Linux: no adapter, so no gateway.
+    #[cfg(not(windows))]
+    #[test]
     fn pings_start_after_the_adapter_and_stop() {
         let runner = Runner::new(Arc::new(NoWake), "t").unwrap();
         let mut feeds = Feeds::start(&runner, &TuiConfig::default());
@@ -746,6 +788,14 @@ mod tests {
         let t = &feeds.pings[0];
         assert!(t.sent >= 1, "a round arrived");
         assert_eq!(t.ip, Some(Ipv4Addr::new(1, 1, 1, 1)));
+        // The adapter is read again with the periodic feeds.
+        let end = Instant::now() + Duration::from_secs(2);
+        while feeds.jobs.adapter.is_some() && Instant::now() < end {
+            feeds.poll();
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        feeds.on_tick(Instant::now() + PERIODIC, &runner);
+        assert!(feeds.jobs.adapter.is_some(), "adapter re-read");
         feeds.stop();
         feeds.on_tick(Instant::now() + PERIODIC * 2, &runner);
         assert!(feeds.jobs.pings.is_none() && feeds.jobs.audio.is_none());

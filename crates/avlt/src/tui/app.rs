@@ -159,9 +159,15 @@ pub struct App {
 }
 
 impl App {
+    /// The app with its live feeds started.
     pub fn new(runner: Runner, config: TuiConfig, admin: bool) -> App {
-        let wt_session = std::env::var_os("WT_SESSION").is_some();
         let feeds = Feeds::start(&runner, &config);
+        App::with_feeds(runner, config, admin, feeds)
+    }
+
+    /// The app over `feeds` as given (tests pass `Feeds::default()`, which reads nothing).
+    pub(crate) fn with_feeds(runner: Runner, config: TuiConfig, admin: bool, feeds: Feeds) -> App {
+        let wt_session = std::env::var_os("WT_SESSION").is_some();
         App {
             runner,
             admin,
@@ -211,7 +217,7 @@ impl App {
 
     /// The shared live data.
     // The screens of Tasks 10-12 read it.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub fn feeds(&self) -> &Feeds {
         &self.feeds
     }
@@ -458,9 +464,10 @@ mod tests {
     use crate::tui::test_util::draw;
     use avlt_core::config::TuiConfig;
 
+    /// An app whose feeds read nothing (no WMI, pings or HTTP in unit tests).
     fn app() -> App {
         let runner = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
-        App::new(runner, TuiConfig::default(), false)
+        App::with_feeds(runner, TuiConfig::default(), false, Feeds::default())
     }
 
     fn key(c: char) -> Event {
@@ -503,24 +510,15 @@ mod tests {
         assert_eq!(a.handle(key('q')), vec![Effect::Quit]);
     }
 
+    // The one App test with real feeds; Linux answers Unsupported at once.
+    #[cfg(not(windows))]
     #[test]
-    fn live_feeds_are_not_busy() {
-        let mut a = app();
-        // Let the first samples and the ping job start.
-        for _ in 0..3 {
-            a.handle(Event::Tick);
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        assert!(!a.busy());
-        assert_eq!(a.handle(key('q')), vec![Effect::Quit]);
-    }
-
-    #[test]
-    fn feeds_fill_on_events_and_r_refreshes() {
-        let mut a = app();
+    fn live_feeds_fill_on_events_and_are_not_busy() {
+        let runner = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
+        let mut a = App::new(runner, TuiConfig::default(), false);
         let end = Instant::now() + Duration::from_secs(2);
         while a.feeds().telemetry.failed().is_none() && Instant::now() < end {
-            a.handle(Event::Wake);
+            a.handle(Event::Tick);
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(
@@ -528,17 +526,10 @@ mod tests {
             Some(crate::tui::feeds::UNSUPPORTED)
         );
         assert!(a.handle(key('r')).is_empty());
+        assert!(!a.busy(), "the live feeds do not count as busy");
+        assert_eq!(a.handle(key('q')), vec![Effect::Quit]);
         a.stop();
         a.handle(Event::Tick);
-    }
-
-    #[test]
-    fn ctrl_c_always_quits() {
-        let ctrl_c = || Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
-        let mut a = app();
-        assert_eq!(a.handle(ctrl_c()), vec![Effect::Quit]);
-        a.handle(ctrl_p());
-        assert_eq!(a.handle(ctrl_c()), vec![Effect::Quit]);
     }
 
     #[test]

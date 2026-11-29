@@ -150,7 +150,7 @@ mod tests {
     #[test]
     fn copy_failure_is_a_notice() {
         let runner = Runner::new(Arc::new(crate::jobs::NoWake), "avlt-tui-test").unwrap();
-        let mut app = App::new(runner, TuiConfig::default(), false);
+        let mut app = App::with_feeds(runner, TuiConfig::default(), false, Default::default());
         let quit = apply(&mut app, Effect::Copy("192.168.1.71".into()));
         assert!(!quit);
         let s = test_util::draw(&mut app, 170, 48);
