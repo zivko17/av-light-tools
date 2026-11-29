@@ -7,7 +7,7 @@ use avlt_core::calc::{
     },
 };
 
-use super::{Reader, choice, core_error, int, num, text};
+use super::{Reader, choice, core_error, int, num, text_unit};
 use crate::tui::screens::tools::calc::{CalcView, FieldErrors, rows};
 use crate::tui::widgets::Field;
 
@@ -35,20 +35,24 @@ pub(super) fn ledwall_fields() -> Vec<Field> {
         choice("Cabinet preset", cabinets, first_preset),
         int("Cabinet px W", "0 = preset", d.cab_px_w, None),
         int("Cabinet px H", "0 = preset", d.cab_px_h, None),
-        num("Cabinet W", "mm", d.cab_wmm),
-        num("Cabinet H", "mm", d.cab_hmm),
-        text("Environment", d.env.as_deref().unwrap_or("")),
-        num("Peak per cabinet", "W", d.max_watt),
-        num("Peak density", "W/m2", d.max_wm2),
+        num("Cabinet W (mm)", "0 = preset", d.cab_wmm),
+        num("Cabinet H (mm)", "0 = preset", d.cab_hmm),
+        text_unit(
+            "Environment",
+            "empty = preset",
+            d.env.as_deref().unwrap_or(""),
+        ),
+        num("Peak / cabinet (W)", "0 = preset", d.max_watt),
+        num("Peak density (W/m2)", "0 = preset", d.max_wm2),
         num("Average factor", "0-1", d.avg_factor),
-        num("Weight", "kg", d.weight_kg),
-        num("Brightness", "nits", d.nits),
-        int("Recv cards / cabinet", "", d.recv_per_cab, None),
+        num("Weight (kg)", "0 = preset", d.weight_kg),
+        num("Brightness (nits)", "0 = preset", d.nits),
+        int("Recv cards / cabinet", "0 = preset", d.recv_per_cab, None),
         choice("Receiving card", cards, 0),
         choice("Sender", senders, 0),
         num("Voltage", "V", d.voltage),
         num("Breaker", "A", d.breaker_a),
-        int("Max chain", "0 = none", d.max_chain, None),
+        int("Max chain", "0 = no limit", d.max_chain, None),
         choice(
             "Power basis",
             vec!["average", "peak"],

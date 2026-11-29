@@ -79,6 +79,14 @@ pub(super) fn text(label: &'static str, v: &str) -> Field {
     Field::text(label).with_value(v)
 }
 
+/// A text field with a hint after it (`empty = preset`).
+pub(super) fn text_unit(label: &'static str, unit: &'static str, v: &str) -> Field {
+    Field {
+        unit,
+        ..text(label, v)
+    }
+}
+
 /// A choice with option `selected` selected.
 pub(super) fn choice(label: &'static str, options: Vec<&'static str>, selected: usize) -> Field {
     let mut f = Field::choice(label, options);
@@ -150,7 +158,12 @@ impl<'a> Reader<'a> {
 
     /// A whole number where 0 means "not given": empty reads as 0.
     pub(super) fn opt_int(&mut self, i: usize) -> u32 {
-        if self.empty(i) { 0 } else { self.int(i) }
+        self.int_or(i, 0)
+    }
+
+    /// A whole number where empty means `default`.
+    pub(super) fn int_or(&mut self, i: usize, default: u32) -> u32 {
+        if self.empty(i) { default } else { self.int(i) }
     }
 
     /// The text, trimmed.

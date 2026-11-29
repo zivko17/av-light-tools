@@ -18,7 +18,8 @@ pub(super) fn subnet_fields() -> Vec<Field> {
 }
 
 pub(super) fn subnet(r: &mut Reader) -> Result<CalcView, FieldErrors> {
-    let (cidr, devices, start) = (r.text(0), r.opt_int(1), r.opt_int(2));
+    // A blank start host is the first host, as in the CLI (an explicit 0 is kept).
+    let (cidr, devices, start) = (r.text(0), r.opt_int(1), r.int_or(2, 1));
     r.finish()?;
     let res = subnet::subnet(&cidr, devices, start);
     res.map(|v| rows::subnet(&v))

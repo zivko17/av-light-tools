@@ -10,7 +10,9 @@ mod rows;
 
 use avlt_core::sys::format::Level;
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::{Constraint, Layout, Margin, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -262,10 +264,13 @@ impl CalcPane {
         self.text.handle(key)
     }
 
-    /// A click focuses a field (`true`); the wheel over the result scrolls it.
+    /// A click on a field focuses it; `true` when the click was on a field (also the
+    /// one already focused). The wheel over the result scrolls it.
     pub fn on_mouse(&mut self, m: MouseEvent) -> bool {
         self.text.on_mouse(m);
-        self.form.on_mouse(m)
+        let on_field = self.form.field_at(m.column, m.row).is_some();
+        self.form.on_mouse(m);
+        on_field && m.kind == MouseEventKind::Down(MouseButton::Left)
     }
 
     /// Draws the form panel and the result panel side by side, or the form over the
@@ -288,7 +293,7 @@ impl CalcPane {
                 .areas(area);
             (a, b)
         } else {
-            let w = self.form_width().min(area.width / 2);
+            let w = self.form_width().min(area.width.saturating_mul(3) / 5);
             let [a, b] =
                 Layout::horizontal([Constraint::Length(w), Constraint::Fill(1)]).areas(area);
             (a, b)

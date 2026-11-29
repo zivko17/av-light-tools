@@ -18,6 +18,8 @@ pub const VALUE_W: u16 = 24;
 const MARKER_W: u16 = 2;
 /// Space between the label column and the values.
 const LABEL_GAP: u16 = 2;
+/// Options a choice moves with `PgUp`/`PgDn`.
+const CHOICE_PAGE: usize = 10;
 
 /// What a field holds and how it is edited.
 #[derive(Debug, Clone, PartialEq)]
@@ -165,7 +167,10 @@ impl Form {
     /// - `Tab`/`Shift+Tab` move the focus, wrapping; `↑`/`↓` move it, stopping at the ends;
     /// - `Enter` submits, from any field; `Esc` is left to the screen;
     /// - text, number and int fields edit (see [`TextInput::handle`]);
-    /// - `←`/`→` change a choice, wrapping; `Space` flips a toggle.
+    /// - `←`/`→` change a choice, wrapping; `PgUp`/`PgDn` move it [`CHOICE_PAGE`]
+    ///   options, stopping at the ends; a letter or digit jumps to the next option that
+    ///   starts with it (any case, wrapping);
+    /// - `Space` flips a toggle.
     ///
     /// A field whose value changes loses its error.
     pub fn handle(&mut self, key: KeyEvent) -> FormOutcome {
@@ -210,11 +215,32 @@ impl Form {
             FieldKind::Choice { options, selected } if plain && !options.is_empty() => {
                 let len = options.len();
                 let cur = (*selected).min(len - 1);
-                match key.code {
-                    KeyCode::Left => *selected = (cur + len - 1) % len,
-                    KeyCode::Right => *selected = (cur + 1) % len,
+                let to = match key.code {
+                    KeyCode::Left => (cur + len - 1) % len,
+                    KeyCode::Right => (cur + 1) % len,
+                    KeyCode::PageUp => cur.saturating_sub(CHOICE_PAGE),
+                    KeyCode::PageDown => (cur + CHOICE_PAGE).min(len - 1),
+                    // The next option starting with it, wrapping.
+                    KeyCode::Char(c) if c.is_alphanumeric() => {
+                        let starts = |o: &str| {
+                            o.chars()
+                                .next()
+                                .is_some_and(|f| f.to_lowercase().eq(c.to_lowercase()))
+                        };
+                        match (1..=len)
+                            .map(|d| (cur + d) % len)
+                            .find(|&i| starts(options[i]))
+                        {
+                            Some(i) => i,
+                            None => return FormOutcome::Ignored,
+                        }
+                    }
                     _ => return FormOutcome::Ignored,
+                };
+                if to == cur {
+                    return FormOutcome::Ignored;
                 }
+                *selected = to;
                 true
             }
             FieldKind::Toggle(on) if plain && key.code == KeyCode::Char(' ') => {
@@ -318,6 +344,12 @@ impl Form {
         if let Some(f) = self.fields.get_mut(i) {
             f.error = error;
         }
+    }
+
+    /// The field drawn at column `x`, row `y` (at the last draw).
+    pub fn field_at(&self, x: u16, y: u16) -> Option<usize> {
+        let at = Position::new(x, y);
+        self.rows.iter().position(|r| r.contains(at))
     }
 
     /// A left click on a field's row focuses it; `true` when the focus changed.
@@ -458,7 +490,19 @@ fn value_spans(kind: &FieldKind, width: u16, bg: Color) -> Vec<Span<'static>> {
         }
         FieldKind::Choice { options, selected } => {
             let name = options.get(*selected).copied().unwrap_or("");
-            vec![boxed(format!("‹ {name} ›"), FG)]
+            // `‹ ` and ` ›` take 4 columns: a name that fits the box only without them
+            // is shown bare, a longer one ends in `…`.
+            let len = name.chars().count();
+            let text = if len + 4 <= w {
+                format!("‹ {name} ›")
+            } else if len <= w {
+                name.to_string()
+            } else {
+                let mut cut: String = name.chars().take(w.saturating_sub(1)).collect();
+                cut.push('…');
+                cut
+            };
+            vec![boxed(text, FG)]
         }
         FieldKind::Toggle(on) => {
             let (text, color) = if *on {

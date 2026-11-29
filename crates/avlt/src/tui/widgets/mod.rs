@@ -224,6 +224,74 @@ mod tests {
     }
 
     #[test]
+    fn choice_jumps_by_letter_and_pages() {
+        let opts: Vec<&'static str> = (0..25)
+            .map(|i| &*Box::leak(format!("opt{i:02}").into_boxed_str()))
+            .chain(["alpha", "Beta", "bravo", "7up"])
+            .collect();
+        let mut f = Form::new(vec![Field::choice("Pick", opts)]);
+        let ch = |c| key(KeyCode::Char(c));
+        // A letter: the next option starting with it, any case, wrapping.
+        assert_eq!(f.handle(ch('b')), FormOutcome::Changed);
+        assert_eq!(f.choice(0), 26, "Beta");
+        assert_eq!(f.handle(ch('B')), FormOutcome::Changed);
+        assert_eq!(f.choice(0), 27, "bravo");
+        assert_eq!(f.handle(ch('b')), FormOutcome::Changed);
+        assert_eq!(f.choice(0), 26, "wraps to Beta");
+        assert_eq!(f.handle(ch('o')), FormOutcome::Changed);
+        assert_eq!(f.choice(0), 0, "wraps past the end");
+        assert_eq!(f.handle(ch('7')), FormOutcome::Changed);
+        assert_eq!(f.choice(0), 28, "a digit too");
+        assert_eq!(f.handle(ch('z')), FormOutcome::Ignored, "no option with z");
+        assert_eq!(f.choice(0), 28);
+        // PgUp/PgDn: 10 options, stopping at the ends.
+        assert_eq!(f.handle(key(KeyCode::PageUp)), FormOutcome::Changed);
+        assert_eq!(f.choice(0), 18);
+        f.handle(key(KeyCode::PageUp));
+        f.handle(key(KeyCode::PageUp));
+        assert_eq!(f.choice(0), 0);
+        assert_eq!(f.handle(key(KeyCode::PageUp)), FormOutcome::Ignored);
+        f.handle(key(KeyCode::PageDown));
+        assert_eq!(f.choice(0), 10);
+        for _ in 0..5 {
+            f.handle(key(KeyCode::PageDown));
+        }
+        assert_eq!(f.choice(0), 28);
+        assert_eq!(f.handle(key(KeyCode::PageDown)), FormOutcome::Ignored);
+        // Ctrl+letter is not a jump.
+        let ctrl_b = KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL);
+        assert_eq!(f.handle(ctrl_b), FormOutcome::Ignored);
+    }
+
+    #[test]
+    fn long_choice_is_ellipsized() {
+        let draw = |name: &'static str| {
+            let mut f = Form::new(vec![Field::choice("P", vec![name])]);
+            draw_with(60, 2, |fr| f.render(fr, fr.area()))
+        };
+        // Fits with the arrows; fits the 24-column box only without them; too long.
+        assert!(draw("in-p2.6").contains("‹ in-p2.6 ›"));
+        let s = draw("unilumin-urm-out-3.9-510");
+        assert!(
+            s.contains("unilumin-urm-out-3.9-510") && !s.contains('‹'),
+            "{s}"
+        );
+        let long = "a-very-long-preset-key-that-does-not-fit";
+        let s = draw(long);
+        assert!(!s.contains(long), "{s}");
+        assert!(s.contains("a-very-long-preset-key-…"), "{s}");
+    }
+
+    #[test]
+    fn field_at_finds_drawn_rows() {
+        let mut f = form();
+        draw_with(60, 10, |fr| f.render(fr, fr.area()));
+        assert_eq!(f.field_at(1, 0), Some(0));
+        assert_eq!(f.field_at(1, 3), Some(3));
+        assert_eq!(f.field_at(1, 9), None);
+    }
+
+    #[test]
     fn form_keys_are_text() {
         let mut f = form();
         assert!(f.text_focus());

@@ -270,6 +270,119 @@ fn ledwall_shows_its_maps() {
 }
 
 #[test]
+fn blank_start_host_is_the_first_host() {
+    let mut pane = CalcPane::new(CalcKind::Subnet);
+    set(&mut pane, 1, "3");
+    set(&mut pane, 2, "");
+    let rows = &pane.result.as_ref().unwrap().rows;
+    let dev = |n: &str| {
+        rows.iter()
+            .find(|(k, _, _)| k == n)
+            .map(|(_, v, _)| v.clone())
+    };
+    assert_eq!(dev("Device 1").as_deref(), Some("192.168.1.1"), "{rows:?}");
+    assert_eq!(dev("Device 3").as_deref(), Some("192.168.1.3"));
+    // An explicit 0 is kept (as `--start-host 0`).
+    set(&mut pane, 2, "0");
+    let rows = &pane.result.as_ref().unwrap().rows;
+    assert!(
+        rows.iter()
+            .any(|(k, v, _)| k == "Device 1" && v == "192.168.1.0"),
+        "{rows:?}"
+    );
+}
+
+#[test]
+fn ledwall_preset_fallbacks_say_so() {
+    let f = form(CalcKind::Ledwall);
+    let unit = |label: &str| {
+        f.fields
+            .iter()
+            .find(|fl| fl.label == label)
+            .map(|fl| fl.unit)
+    };
+    for label in [
+        "Cabinet px W",
+        "Cabinet px H",
+        "Cabinet W (mm)",
+        "Cabinet H (mm)",
+        "Peak / cabinet (W)",
+        "Peak density (W/m2)",
+        "Weight (kg)",
+        "Brightness (nits)",
+        "Recv cards / cabinet",
+    ] {
+        assert!(
+            unit(label).is_some_and(|u| u.contains("0 = preset")),
+            "{label}"
+        );
+    }
+    assert_eq!(unit("Environment"), Some("empty = preset"));
+    assert_eq!(unit("Max chain"), Some("0 = no limit"));
+    // The hints fit beside the result from 140 columns (the body is beside the
+    // 24-column list), Max chain being the lowest.
+    let mut pane = CalcPane::new(CalcKind::Ledwall);
+    for w in [140, 170] {
+        let s = draw_with(w - 24, 48, |f| pane.render(f, f.area(), true, false));
+        assert!(
+            s.contains("empty = preset │") && s.contains("0 = no limit") && s.contains("RESULT"),
+            "{w}\n{s}"
+        );
+    }
+}
+
+#[test]
+fn cabinet_preset_jumps_by_letter() {
+    use avlt_core::calc::led_cabinets::led_cabinets;
+    let mut scr = ToolsScreen::default();
+    scr.open(Tool::Calc(CalcKind::Ledwall));
+    press(&mut scr, &[key(KeyCode::Down), key(KeyCode::Down)]);
+    assert_eq!(scr.calc().unwrap().form.focus, 2, "the cabinet preset");
+    let preset = |scr: &ToolsScreen| scr.calc().unwrap().form.choice(2);
+    let start = preset(&scr);
+    press(&mut scr, &[key(KeyCode::PageDown)]);
+    assert_eq!(preset(&scr), start + 10);
+    press(&mut scr, &[key(KeyCode::PageUp)]);
+    assert_eq!(preset(&scr), start);
+    // A letter jumps to the next key starting with it; the result follows.
+    let target = led_cabinets()
+        .iter()
+        .position(|c| {
+            !c.key
+                .starts_with(led_cabinets()[0].key.chars().next().unwrap())
+        })
+        .unwrap();
+    let letter = led_cabinets()[target].key.chars().next().unwrap();
+    press(&mut scr, &[ch(letter.to_ascii_uppercase())]);
+    assert_eq!(preset(&scr), target + 1, "after (none)");
+    assert_eq!(scr.focus(), ToolsFocus::Form);
+    let text = scr.calc().unwrap().copy_text().unwrap();
+    assert!(text.contains(&led_cabinets()[target].key), "{text}");
+    // Every preset key fits the value box, or is cut with an ellipsis.
+    let longest = led_cabinets()
+        .iter()
+        .map(|c| c.key.chars().count())
+        .max()
+        .unwrap();
+    let pane = scr.calc_of(CalcKind::Ledwall);
+    if let FieldKind::Choice { selected, options } = &mut pane.form.fields[2].kind {
+        let i = options
+            .iter()
+            .position(|o| o.chars().count() == longest)
+            .unwrap();
+        *selected = i;
+        let key = options[i];
+        let s = render_pane(pane, 170, 48);
+        // Shown whole: the box is 24 columns, the arrows go when they do not fit.
+        assert!(
+            longest <= usize::from(crate::tui::widgets::VALUE_W),
+            "{longest}"
+        );
+        assert!(s.contains(key), "{key}\n{s}");
+    }
+}
+
+#[test]
 fn form_keys_are_text_in_tools() {
     let mut a = app();
     a.handle(Event::Key(ch('8')));
@@ -414,10 +527,26 @@ fn mouse_selects_and_focuses() {
     scr.on_mouse(click(x, y));
     assert_eq!(scr.tool(), Tool::Calc(CalcKind::Ledwall));
     assert_eq!(scr.focus(), ToolsFocus::List);
-    // A click on a field (row 4 of the form: below the border, help and blank).
+    // A click on the field the form already has focused (the first) still focuses the
+    // form; then another field.
     draw_with(170, 40, |f| scr.render(f, f.area()));
-    scr.on_mouse(click(30, 4));
+    let (fx, fy) = draw_with(170, 40, |f| scr.render(f, f.area()))
+        .lines()
+        .enumerate()
+        .find_map(|(y, l)| l.find("Cabinets wide").map(|x| (l[..x].chars().count(), y)))
+        .unwrap();
+    assert_eq!(scr.calc().unwrap().form.focus, 0);
+    scr.on_mouse(click(fx, fy));
     assert_eq!(scr.focus(), ToolsFocus::Form);
+    press(&mut scr, &[key(KeyCode::Esc)]);
+    assert_eq!(scr.focus(), ToolsFocus::List);
+    scr.on_mouse(click(fx, fy + 1));
+    assert_eq!(scr.focus(), ToolsFocus::Form);
+    assert_eq!(scr.calc().unwrap().form.focus, 1);
+    // A click on the result panel does not.
+    press(&mut scr, &[key(KeyCode::Esc)]);
+    scr.on_mouse(click(150, 20));
+    assert_eq!(scr.focus(), ToolsFocus::List);
 }
 
 #[test]
