@@ -625,6 +625,12 @@ fn write_all(targets: &[ResolvedEdid], dir: &std::path::Path, out: &Out) -> (Vec
     (written, failed)
 }
 
+/// Where `edid dump` (and the TUI's export) writes when no folder is given:
+/// `<output dir>/EDID`.
+pub(crate) fn dump_dir() -> Result<PathBuf> {
+    Ok(env::output_dir(KnownFolder::Documents)?.join("EDID"))
+}
+
 fn dump(a: &DumpArgs, out: &Out) -> Result<()> {
     let targets = if a.all {
         all_displays(a.remembered)?
@@ -633,7 +639,7 @@ fn dump(a: &DumpArgs, out: &Out) -> Result<()> {
     };
     let dir = match a.out.as_ref().or(a.dir.as_ref()) {
         Some(d) => d.clone(),
-        None => env::output_dir(KnownFolder::Documents)?.join("EDID"),
+        None => dump_dir()?,
     };
     std::fs::create_dir_all(&dir)?;
 

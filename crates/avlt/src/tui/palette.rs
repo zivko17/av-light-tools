@@ -23,8 +23,7 @@ const RECENT: usize = 5;
 const GROUP_W: usize = 9;
 const TITLE_W: usize = 25;
 
-/// Something a screen does from the palette. Grows with the screens: `ExportEdid`
-/// (Task 12).
+/// Something a screen does from the palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     /// Scan the subnet (opens tab 3).
@@ -35,11 +34,11 @@ pub enum Action {
     Cleanup,
     /// The system reports (info, USB, disks...) over tab 4.
     Reports,
+    /// Save the selected display's EDID as .bin (tab 7).
+    ExportEdid,
 }
 
 /// Where an entry takes the user.
-// Display entries come from the EDID screen (Task 12).
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Tab(Tab),

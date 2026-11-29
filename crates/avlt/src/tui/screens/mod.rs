@@ -1,5 +1,6 @@
 //! The screens of the tabs that are built, and the drawing helpers they share.
 
+pub mod edid;
 pub mod home;
 pub mod scan;
 pub mod system;

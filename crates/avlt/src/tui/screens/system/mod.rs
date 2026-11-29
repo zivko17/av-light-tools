@@ -223,7 +223,7 @@ fn notice(text: impl Into<String>, level: Option<Level>) -> Notice {
 }
 
 /// Runs `f` on the runner, its error as the feeds show it ([`error_text`]).
-fn run<T, F>(runner: &Runner, f: F) -> Job<Msg<T>>
+pub(crate) fn run<T, F>(runner: &Runner, f: F) -> Job<Msg<T>>
 where
     T: Send + 'static,
     F: FnOnce(&crate::jobs::Sender<Msg<T>>) -> Result<T> + Send + 'static,
@@ -232,7 +232,7 @@ where
 }
 
 /// Polls `task`; the result once, when it just finished.
-fn finished<T: Clone>(task: &mut Task<T>) -> Option<std::result::Result<T, String>> {
+pub(crate) fn finished<T: Clone>(task: &mut Task<T>) -> Option<std::result::Result<T, String>> {
     if !task.is_running() {
         return None;
     }

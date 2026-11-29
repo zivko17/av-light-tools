@@ -23,6 +23,7 @@ use super::event::Event;
 use super::feeds::Feeds;
 use super::palette::{Action, Entry, Palette, Target};
 use super::screen::{Placeholder, Screen};
+use super::screens::edid::EdidScreen;
 use super::screens::home::HomeScreen;
 use super::screens::scan::{ScanScreen, ScanState, start_scan};
 use super::screens::system::SystemScreen;
@@ -153,6 +154,7 @@ pub struct App {
     home: HomeScreen,
     scan: ScanScreen,
     system: SystemScreen,
+    edid: EdidScreen,
     /// The last draw was below [`MIN_SIZE`]: only the size warning is visible.
     too_small: bool,
     notice: Option<(Notice, Instant)>,
@@ -191,6 +193,7 @@ impl App {
             home: HomeScreen::default(),
             scan: ScanScreen::default(),
             system: SystemScreen::default(),
+            edid: EdidScreen::default(),
             too_small: false,
             notice: None,
             tab_areas: Vec::new(),
@@ -212,17 +215,21 @@ impl App {
         if self.tab == Tab::System && tab != Tab::System {
             self.system.leave();
         }
+        if self.tab == Tab::Edid && tab != Tab::Edid {
+            self.edid.leave();
+        }
         self.tab = tab;
         self.help = false;
     }
 
-    /// The screen of `tab`; tabs without one yet (Task 12) are placeholders.
+    /// The screen of `tab`; tabs without one yet are placeholders.
     fn screen_of(&self, tab: Tab) -> &dyn Screen {
         match tab {
             Tab::Home => &self.home,
             Tab::Scan => &self.scan,
             Tab::System => &self.system,
-            Tab::Network | Tab::Audio | Tab::Video | Tab::Edid | Tab::Tools => &Placeholder,
+            Tab::Edid => &self.edid,
+            Tab::Network | Tab::Audio | Tab::Video | Tab::Tools => &Placeholder,
         }
     }
 
@@ -232,7 +239,6 @@ impl App {
     }
 
     /// The shared live data.
-    // Read by the Linux-only feeds test, and by the screens of Tasks 11-12.
     #[allow(dead_code)]
     pub fn feeds(&self) -> &Feeds {
         &self.feeds
@@ -317,6 +323,10 @@ impl App {
         if let Some(n) = self.system.poll() {
             self.notice = Some((n, Instant::now()));
         }
+        if let Some(n) = self.edid.poll() {
+            self.notice = Some((n, Instant::now()));
+        }
+        self.edid.follow(&self.feeds);
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k, &mut fx),
             Event::Mouse(m) => self.on_mouse(m, &mut fx),
@@ -328,6 +338,9 @@ impl App {
                 }
                 if self.tab == Tab::System {
                     self.system.on_tick(Instant::now(), &self.runner);
+                }
+                if self.tab == Tab::Edid {
+                    self.edid.on_tick(&self.runner);
                 }
                 if self.current_notice().is_none() {
                     self.notice = None;
@@ -390,6 +403,7 @@ impl App {
             KeyCode::Char('r') => {
                 self.feeds.refresh_all(&self.runner);
                 self.system.refresh();
+                self.edid.refresh();
             }
             _ => self.screen_key(k, fx),
         }
@@ -408,6 +422,7 @@ impl App {
             Tab::Home => goto = self.home.handle(k, &mut self.scan_state, &mut cx),
             Tab::Scan => self.scan.handle(k, &mut self.scan_state, &mut cx),
             Tab::System => self.system.handle(k, &self.feeds, &mut cx),
+            Tab::Edid => self.edid.handle(k, &self.feeds, &mut cx),
             _ => {}
         }
         let Cx {
@@ -471,8 +486,11 @@ impl App {
                 self.set_tab(Tab::Scan);
                 self.scan.select_ip(ip, &mut self.scan_state);
             }
-            // EDID selects the display once it exists (Task 12).
-            Target::Display(_) => self.set_tab(Tab::Edid),
+            Target::Display(index) => {
+                self.set_tab(Tab::Edid);
+                self.edid.leave();
+                self.edid.select_display(index);
+            }
             Target::Action(Action::Scan) => {
                 self.set_tab(Tab::Scan);
                 let mut cx = Cx {
@@ -500,6 +518,21 @@ impl App {
                 self.set_tab(Tab::System);
                 self.system.focus_table();
                 self.system.open_reports();
+            }
+            Target::Action(Action::ExportEdid) => {
+                self.set_tab(Tab::Edid);
+                self.edid.leave();
+                let mut cx = Cx {
+                    runner: &self.runner,
+                    admin: self.admin,
+                    effects: Vec::new(),
+                    notice: None,
+                };
+                self.edid.export_selected(&self.feeds, &mut cx);
+                let Cx {
+                    effects, notice, ..
+                } = cx;
+                self.finish(effects, notice, fx);
             }
         }
     }
@@ -541,6 +574,7 @@ impl App {
                 } = cx;
                 self.finish(effects, notice, fx);
             }
+            Tab::Edid => self.edid.on_mouse(m, &self.feeds),
             _ => {}
         }
     }
@@ -572,6 +606,7 @@ impl App {
                     .render(f, body, &mut self.scan_state, &self.feeds, self.marker);
             }
             Tab::System => self.system.render(f, body, &self.feeds, self.marker),
+            Tab::Edid => self.edid.render(f, body, &self.feeds),
             _ => chrome::render_placeholder(f, body, self.tab),
         }
         let keys = self.screen().screen_keys();
@@ -753,6 +788,85 @@ mod tests {
         a.handle(key('m'));
         a.handle(code(KeyCode::Enter));
         println!("{}", draw(&mut a, 100, 30));
+        a.handle(code(KeyCode::Esc));
+        a.handle(code(KeyCode::Esc));
+        // EDID: the mockup's NovaStar, narrow, the compare box and the open field.
+        a.go_to(Target::Display(3), &mut Vec::new());
+        println!("{}", draw(&mut a, 170, 48));
+        println!("{}", draw(&mut a, 120, 30));
+        a.handle(key('d'));
+        a.handle(code(KeyCode::Enter));
+        println!("{}", draw(&mut a, 170, 48));
+        a.handle(code(KeyCode::Esc));
+        a.handle(key('o'));
+        typed(&mut a, "C:\\EDID\\x.bin");
+        println!("{}", draw(&mut a, 120, 30));
+    }
+
+    #[test]
+    fn edid_tab_renders_and_lists_keys() {
+        let mut a = app();
+        a.feeds = crate::tui::screens::sample::feeds();
+        a.handle(key('7'));
+        let s = draw(&mut a, 170, 48);
+        for want in ["DISPLAYS", "CHECKS", "MODES", "HEX", "DELL U2723QE"] {
+            assert!(s.contains(want), "missing {want}\n{s}");
+        }
+        let last = s.lines().last().unwrap();
+        assert!(last.contains(" d ") && last.contains("compare"), "{last}");
+        assert!(!s.contains("Coming soon"), "{s}");
+        // `c` copies the selected display's report.
+        let fx = a.handle(key('c'));
+        assert!(
+            matches!(fx.as_slice(), [Effect::Copy(t)] if t.contains("DELL U2723QE")),
+            "{fx:?}"
+        );
+    }
+
+    #[test]
+    fn edid_open_field_takes_global_keys() {
+        let mut a = app();
+        a.handle(key('7'));
+        a.handle(key('o'));
+        assert!(a.text_focus());
+        assert!(a.handle(key('q')).is_empty());
+        a.handle(key('1'));
+        assert_eq!(a.tab(), Tab::Edid);
+        assert!(draw(&mut a, 170, 48).contains("q1"));
+        a.handle(code(KeyCode::Esc));
+        assert!(!a.text_focus());
+        // Leaving the tab closes the field.
+        a.handle(key('o'));
+        a.handle(ctrl_p());
+        typed(&mut a, "home");
+        a.handle(code(KeyCode::Enter));
+        assert_eq!(a.tab(), Tab::Home);
+        a.handle(key('7'));
+        assert!(!a.text_focus());
+    }
+
+    #[test]
+    fn palette_display_selects_it_in_edid() {
+        let mut a = app();
+        a.feeds = crate::tui::screens::sample::feeds();
+        // The palette takes its display entries from the feeds on every event.
+        a.handle(Event::Wake);
+        a.handle(ctrl_p());
+        typed(&mut a, "novastar");
+        assert_eq!(
+            a.palette.selected().map(|e| e.target),
+            Some(Target::Display(3))
+        );
+        a.handle(code(KeyCode::Enter));
+        assert_eq!(a.tab(), Tab::Edid);
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("╭ NovaStar MCTRL4K "), "{s}");
+        // The palette also offers "Export EDID" (not run here: it writes a file).
+        assert!(
+            a.palette_entries()
+                .iter()
+                .any(|e| e.target == Target::Action(Action::ExportEdid))
+        );
     }
 
     #[test]

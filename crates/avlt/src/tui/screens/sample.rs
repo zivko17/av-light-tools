@@ -101,8 +101,81 @@ fn edid_bytes(mfg: &str, product: u16, year: u16, name: &str) -> Vec<u8> {
     b.to_vec()
 }
 
-fn edid(index: usize, name: &str, mfg: &str, product: u16, year: u16) -> EdidSummary {
-    let edid = avlt_core::edid::decode(&edid_bytes(mfg, product, year, name));
+/// Sets byte 127 of `block` so it sums to 0.
+fn fix_checksum(block: &mut [u8]) {
+    let sum = block[..127].iter().fold(0u8, |s, &x| s.wrapping_add(x));
+    block[127] = 0u8.wrapping_sub(sum);
+}
+
+/// The mockup's NovaStar MCTRL4K: a 256-byte EDID 1.4 (HDMI, no physical size) with
+/// 3840×2160@60 native, a range descriptor, the name, standard and established timings,
+/// and a CTA-861 rev 3 block with VICs, audio, an HDMI VSDB and a 2560×1440 DTD.
+pub fn edid_256() -> Vec<u8> {
+    let mut b = [0u8; 128];
+    b[0..8].copy_from_slice(&[0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00]);
+    b[8..10].copy_from_slice(&[0x3A, 0xD3]); // NVS
+    b[10..12].copy_from_slice(&0x4000u16.to_le_bytes());
+    b[12..16].copy_from_slice(&20_210_933u32.to_le_bytes());
+    b[16] = 38;
+    b[17] = 31; // 2021
+    b[18] = 1;
+    b[19] = 4;
+    b[20] = 0xB2; // digital, 10 bpc, HDMI-a
+    b[23] = 120;
+    b[24] = 0x0A;
+    b[25..35].copy_from_slice(&[0xEE, 0x91, 0xA3, 0x54, 0x4C, 0x99, 0x26, 0x0F, 0x50, 0x54]);
+    b[35] = 0x21; // 640x480@60, 800x600@60
+    b[36] = 0x08; // 1024x768@60
+    b[38] = 0x81; // 1280x720@60 (16:9)
+    b[39] = 0xC0;
+    for i in (40..54).step_by(2) {
+        b[i] = 0x01;
+        b[i + 1] = 0x01;
+    }
+    // 3840x2160@60, 594 MHz.
+    b[54..72].copy_from_slice(&[
+        0x08, 0xE8, 0x00, 0x30, 0xF2, 0x70, 0x5A, 0x80, 0xB0, 0x58, 0x8A, 0x00, 0x50, 0x1D, 0x74,
+        0x00, 0x00, 0x1E,
+    ]);
+    // Range 24-75 Hz, 15-135 kHz, 600 MHz.
+    b[72..90].copy_from_slice(&[
+        0, 0, 0, 0xFD, 0, 24, 75, 15, 135, 60, 0x00, 0x0A, 0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+    ]);
+    b[90..95].copy_from_slice(&[0, 0, 0, 0xFC, 0]);
+    b[95..108].copy_from_slice(b"MCTRL4K\n     ");
+    b[108..113].copy_from_slice(&[0, 0, 0, 0x10, 0]);
+    b[126] = 1;
+    fix_checksum(&mut b);
+
+    let mut c = [0u8; 128];
+    c[0] = 0x02;
+    c[1] = 3;
+    c[3] = 0xF1;
+    let blocks: &[&[u8]] = &[
+        &[0x4B, 97, 96, 95, 16, 31, 4, 19, 5, 20, 2, 17], // video
+        &[0x23, 0x09, 0x07, 0x07],                        // LPCM 2 ch
+        &[0x67, 0x03, 0x0C, 0x00, 0x10, 0x00, 0xB8, 0x3C], // HDMI VSDB
+    ];
+    let mut i = 4;
+    for blk in blocks {
+        c[i..i + blk.len()].copy_from_slice(blk);
+        i += blk.len();
+    }
+    c[2] = u8::try_from(i).unwrap();
+    // 2560x1440@60 CVT-RB, 241.5 MHz.
+    c[i..i + 18].copy_from_slice(&[
+        0x56, 0x5E, 0x00, 0xA0, 0xA0, 0xA0, 0x29, 0x50, 0x30, 0x20, 0x35, 0x00, 0x55, 0x50, 0x21,
+        0x00, 0x00, 0x1A,
+    ]);
+    fix_checksum(&mut c);
+    let mut out = b.to_vec();
+    out.extend_from_slice(&c);
+    out
+}
+
+/// An EDID summary of display `index` decoded from `raw`.
+pub fn edid_summary(index: usize, name: &str, raw: &[u8]) -> EdidSummary {
+    let edid = avlt_core::edid::decode(raw);
     let findings = check(&edid);
     EdidSummary {
         index,
@@ -115,6 +188,10 @@ fn edid(index: usize, name: &str, mfg: &str, product: u16, year: u16) -> EdidSum
         },
         findings,
     }
+}
+
+fn edid(index: usize, name: &str, mfg: &str, product: u16, year: u16) -> EdidSummary {
+    edid_summary(index, name, &edid_bytes(mfg, product, year, name))
 }
 
 /// Every feed `Ready` with the mockup's values.
@@ -225,7 +302,7 @@ pub fn feeds() -> Feeds {
     f.edid = Slot::Ready(vec![
         edid(1, "DELL U2723QE", "DEL", 0x41A9, 2023),
         edid(2, "Barco E2 Input", "BCO", 0x0E21, 2019),
-        edid(3, "NovaStar MCTRL4K", "NVS", 0x4000, 2021),
+        edid_summary(3, "NovaStar MCTRL4K", &edid_256()),
     ]);
     f
 }
