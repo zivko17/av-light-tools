@@ -80,9 +80,20 @@ is best maximized (the screenshots are 170x48). Everything that changes the
 system asks for confirmation first, EDID is read-only, protected processes can
 never be closed from it, and the terminal is always restored on exit.
 
+**Home**: network, pings, traffic, system, audio, displays and NDI at a glance.
+
 ![Home](docs/tui/home.png)
+
+**Scan**: subnet scan with live rows, a ping graph and ports of the selected host.
+
 ![Scan](docs/tui/scan.png)
+
+**System**: processes, CPU, memory, disks and USB, with cleanup and reports.
+
 ![System](docs/tui/system.png)
+
+**EDID**: every display's EDID decoded, with modes, checks, hex and compare.
+
 ![EDID](docs/tui/edid.png)
 
 Global keys (each screen lists its own in the footer):
