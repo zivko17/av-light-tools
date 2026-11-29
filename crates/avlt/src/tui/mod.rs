@@ -107,7 +107,7 @@ struct TerminalGuard;
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
-        let _ = restore_to(&mut io::stdout());
+        restore_to(&mut io::stdout());
         ratatui::restore();
     }
 }
@@ -123,7 +123,7 @@ fn wrap_panic_hook() {
             std::thread::current().id(),
             cfg!(panic = "abort"),
         ) {
-            let _ = restore_to(&mut io::stdout());
+            restore_to(&mut io::stdout());
             ratatui_hook(info);
         }
     }));
@@ -138,16 +138,22 @@ fn restores_on_panic(ui_thread: ThreadId, current: ThreadId, aborts: bool) -> bo
     aborts || current == ui_thread
 }
 
-/// Writes the escape sequences that stop the mouse capture, leave the alternate screen
-/// and show the cursor (raw mode is a terminal setting, see [`ratatui::restore`]).
-pub(crate) fn restore_to(w: &mut impl Write) -> io::Result<()> {
-    execute!(w, DisableMouseCapture, LeaveAlternateScreen, cursor::Show)
+/// Stops the mouse capture, leaves the alternate screen and shows the cursor (raw mode is a
+/// terminal setting, see [`ratatui::restore`]). Best effort: each step runs on its own and
+/// its error is ignored, so one that fails (on Windows the mouse step goes through the
+/// console API and fails when the capture never started) does not skip the others.
+pub(crate) fn restore_to(w: &mut impl Write) {
+    let _ = execute!(w, DisableMouseCapture);
+    let _ = execute!(w, LeaveAlternateScreen);
+    let _ = execute!(w, cursor::Show);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // Not on Windows: there it would overwrite the real clipboard of the machine.
+    #[cfg(not(windows))]
     #[test]
     fn copy_failure_is_a_notice() {
         let runner = Runner::new(Arc::new(crate::jobs::NoWake), "avlt-tui-test").unwrap();
@@ -155,11 +161,8 @@ mod tests {
         let quit = apply(&mut app, Effect::Copy("192.168.1.71".into()));
         assert!(!quit);
         let s = test_util::draw(&mut app, 170, 48);
-        // Linux has no clipboard: the error shows; Windows copies it.
-        assert!(
-            s.contains("Cannot copy") || s.contains("Copied 192.168.1.71"),
-            "{s}"
-        );
+        // No clipboard off Windows: the error shows.
+        assert!(s.contains("Cannot copy"), "{s}");
         assert!(apply(&mut app, Effect::Quit));
     }
 
@@ -177,12 +180,46 @@ mod tests {
         );
     }
 
+    /// Mouse off, main screen, cursor shown, in that order. On Windows the mouse step goes
+    /// through the console API (nothing is written and it fails without a capture to stop),
+    /// so there it only has to return.
     #[test]
     fn restore_sequence() {
         let mut out = Vec::new();
-        restore_to(&mut out).unwrap();
+        restore_to(&mut out);
+        if cfg!(windows) {
+            return;
+        }
         let s = String::from_utf8(out).unwrap();
-        assert!(s.contains("\x1b[?1049l"), "{s:?}");
+        let at = |seq: &str| s.find(seq).unwrap_or_else(|| panic!("{seq:?} in {s:?}"));
+        let (mouse, screen, cursor) = (at("\x1b[?1000l"), at("\x1b[?1049l"), at("\x1b[?25h"));
+        assert!(mouse < screen && screen < cursor, "{s:?}");
+    }
+
+    /// A step that fails does not skip the ones after it.
+    #[test]
+    fn restore_keeps_going_after_an_error() {
+        /// Fails the first write, takes the rest.
+        struct FailsOnce(bool, Vec<u8>);
+        impl Write for FailsOnce {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                if !self.0 {
+                    self.0 = true;
+                    return Err(io::Error::other("broken"));
+                }
+                self.1.extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut w = FailsOnce(false, Vec::new());
+        restore_to(&mut w);
+        if cfg!(windows) {
+            return;
+        }
+        let s = String::from_utf8(w.1).unwrap();
         assert!(s.contains("\x1b[?25h"), "{s:?}");
     }
 }
