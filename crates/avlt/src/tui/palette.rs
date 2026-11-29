@@ -32,8 +32,9 @@ const RECENT: usize = 5;
 const GROUP_W: usize = 9;
 const TITLE_W: usize = 25;
 
-/// Something a screen does from the palette. Nothing here changes the system: those
-/// actions open their screen or dialog.
+/// Something a screen does from the palette. Nothing here changes system configuration
+/// (an export writes a new file, a scan sends traffic): the actions that do open their
+/// screen or dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     /// Scan the subnet (opens tab 3).
@@ -740,6 +741,11 @@ mod tests {
             if matches!(group.get_name(), "gui" | "tui" | "help") {
                 continue;
             }
+            assert!(
+                group.get_subcommands().any(|s| s.get_name() != "help"),
+                "{} has no subcommands",
+                group.get_name()
+            );
             for sub in group.get_subcommands() {
                 if sub.is_hide_set() || sub.get_name() == "help" {
                     continue;

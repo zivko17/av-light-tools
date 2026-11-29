@@ -78,7 +78,7 @@ impl KillableChild {
     }
 }
 
-/// [`output`] that kills the program as soon as `cancel` is set (the GUI's Cancel), then
+/// [`output`] that kills the program as soon as `cancel` is set (the TUI's Cancel), then
 /// fails with `Error::Other("cancelled")`. The program also dies with avlt
 /// ([`KillableChild`]), so closing the window never leaves ffmpeg / speedtest running.
 pub fn output_cancellable(exe: &Path, args: &[&str], cancel: &AtomicBool) -> Result<(i32, String)> {

@@ -1,4 +1,4 @@
-//! Results of the system tools. Serializable for `--json`; presented by the CLI and GUI.
+//! Results of the system tools. Serializable for `--json`; presented by the CLI and TUI.
 //!
 //! The fields are the ones the original scripts show (SysInfo.ps1, Tele.ps1, Top.ps1,
 //! KillP.ps1, USB.ps1, Disks.ps1, Monitors.ps1, Battery.ps1, Startup.ps1, Audio.ps1,

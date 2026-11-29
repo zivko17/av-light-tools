@@ -4,7 +4,7 @@
 //!
 //! Outputs go to `--out`, else the Music known folder (`<Music>\AVLT`, or `_OUTPUT` when
 //! portable). An existing file is never overwritten: the name gets `_1`, `_2`, ...
-//! The interactive `audiotools` menu is not ported; the GUI covers it.
+//! The interactive `audiotools` menu is not ported; the terminal UI covers it (Tools tab).
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;

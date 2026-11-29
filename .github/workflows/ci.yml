@@ -33,6 +33,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release -p avlt --locked
+      - name: Release executable size
+        shell: bash
+        run: ls -l target/release/avlt.exe
       - name: Release executable exists and runs
         shell: bash
         run: |

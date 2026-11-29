@@ -1,7 +1,7 @@
 //! Terminal user interface: `avlt` with no arguments, or `avlt tui`.
 //!
-//! Same rule as the GUI: no business logic here, only screen state and drawing. Platform
-//! calls run on the [`Runner`]; the UI thread never waits on them.
+//! No business logic here, only screen state and drawing (that lives in `avlt-core` and
+//! `avlt-platform`). Platform calls run on the [`Runner`]; the UI thread never waits on them.
 
 pub mod app;
 mod chrome;

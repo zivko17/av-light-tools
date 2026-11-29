@@ -1,4 +1,4 @@
-//! What the EDID screens show beyond the decode itself, shared by the CLI and the GUI:
+//! What the EDID screens show beyond the decode itself, shared by the CLI and the TUI:
 //! capability shorthand, the side-by-side comparison and the dump file name.
 
 use serde::Serialize;

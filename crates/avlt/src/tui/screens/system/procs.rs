@@ -16,7 +16,7 @@ pub enum KillRequest {
     Protected,
 }
 
-/// [`KillRequest::Protected`] for the processes the CLI and the GUI skip: `critical`,
+/// [`KillRequest::Protected`] for the processes the CLI skips too: `critical`,
 /// [`is_critical_process`] or [`is_protected_process`]. The TUI has no way around it.
 pub fn kill_request(p: &ProcessInfo) -> KillRequest {
     if p.critical || is_critical_process(&p.name) || is_protected_process(p.pid, &p.name) {

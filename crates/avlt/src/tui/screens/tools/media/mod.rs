@@ -3,7 +3,7 @@
 //!
 //! - The form: the operation, the path (a file, or a folder for every audio/video file
 //!   under it; the quotes and blanks a dropped file brings are removed), the options of
-//!   the operation (as the GUI's) and the output folder (empty: `<Music>\AVLT`, or
+//!   the operation and the output folder (empty: `<Music>\AVLT`, or
 //!   `_OUTPUT` when portable). Each operation keeps its own options; the path and the
 //!   output folder follow from one to the other.
 //! - `Enter` validates (an error marks its field) and puts a job in the queue. The queue
@@ -49,7 +49,7 @@ pub const PATH: usize = 1;
 /// The first option field.
 const OPT: usize = 2;
 
-/// The operations, in the GUI's order.
+/// The operations, in the order the form offers them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpKind {
     Convert,
@@ -120,7 +120,7 @@ fn choice(label: &'static str, options: Vec<&'static str>, selected: usize) -> F
     f
 }
 
-/// The form of `kind` with the GUI's defaults: the operation, the path, the options and
+/// The form of `kind` with its defaults: the operation, the path, the options and
 /// (but for Probe) the output folder.
 pub fn form(kind: OpKind) -> Form {
     let mut fields = vec![
@@ -211,7 +211,7 @@ pub fn request(kind: OpKind, form: &Form) -> std::result::Result<Request, (usize
         },
         OpKind::Normalize => MediaOp::Normalize,
         OpKind::Trim => {
-            // Looks at the disk on the UI thread, as the GUI did: one `stat`.
+            // Looks at the disk on the UI thread: one `stat`.
             if input.is_dir() {
                 return Err((PATH, "trim takes a single file, not a folder".to_string()));
             }
@@ -308,7 +308,7 @@ pub struct Batch {
     pub cancelled: bool,
 }
 
-/// One job, on the runner, as the GUI ran it: find ffmpeg, expand the input, pick and
+/// One job, on the runner: find ffmpeg, expand the input, pick and
 /// create the output folder, then each file in turn (checking the cancel flag before
 /// each), posting the progress. A cancel stops before the next file and keeps the
 /// results so far; one before the first file (or a setup error) is an error.

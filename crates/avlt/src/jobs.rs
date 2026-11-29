@@ -1,14 +1,13 @@
-//! Background work shared by the GUI and the TUI.
+//! Background work of the terminal UI.
 //!
 //! Long operations run on a Tokio runtime of their own (never on the UI thread) and post
 //! messages over a channel; the UI drains the channel on every frame or tick. Every job can be
 //! cancelled: the cancel flag is set (blocking work checks it), the async task is aborted
 //! and the receiver is dropped, so late messages of a cancelled job are never seen.
 //!
-//! The state types here ([`Task`], [`Live`]) are plain structs with an `update(msg)`
-//! function, so their transitions are tested without a UI.
+//! The state type here ([`Task`]) is a plain struct with an `update(msg)` function, so
+//! its transitions are tested without a UI.
 
-use std::collections::VecDeque;
 use std::future::Future;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -309,80 +308,11 @@ impl<T> Task<T> {
 
 // ---------------------------------------------------------------- live monitor
 
-/// Samples a live monitor keeps for its graph (two minutes at one per second).
-pub const HISTORY: usize = 120;
-
-/// What a live monitor's job posts.
+/// What a live monitor's job posts (ping, latency, traffic, telemetry, top).
 #[derive(Debug, Clone, PartialEq)]
 pub enum LiveMsg<S> {
     Sample(S),
     Failed(String),
-}
-
-/// A monitor that samples until stopped (ping, latency, traffic, telemetry, top).
-pub struct Live<S> {
-    pub samples: VecDeque<S>,
-    pub error: Option<String>,
-    job: Option<Job<LiveMsg<S>>>,
-}
-
-impl<S> Default for Live<S> {
-    fn default() -> Self {
-        Live {
-            samples: VecDeque::new(),
-            error: None,
-            job: None,
-        }
-    }
-}
-
-impl<S> Live<S> {
-    /// Starts sampling, clearing the previous run.
-    pub fn start(&mut self, job: Job<LiveMsg<S>>) {
-        self.samples.clear();
-        self.error = None;
-        self.job = Some(job);
-    }
-
-    pub fn update(&mut self, msg: LiveMsg<S>) {
-        if !self.is_running() {
-            return;
-        }
-        match msg {
-            LiveMsg::Sample(s) => {
-                self.samples.push_back(s);
-                while self.samples.len() > HISTORY {
-                    self.samples.pop_front();
-                }
-            }
-            LiveMsg::Failed(e) => {
-                self.error = Some(e);
-                self.stop();
-            }
-        }
-    }
-
-    /// Stops sampling; the samples so far stay on screen.
-    pub fn stop(&mut self) {
-        if let Some(job) = self.job.take() {
-            job.cancel();
-        }
-    }
-
-    pub fn poll(&mut self) {
-        let msgs = self.job.as_ref().map(Job::drain).unwrap_or_default();
-        for m in msgs {
-            self.update(m);
-        }
-    }
-
-    pub fn is_running(&self) -> bool {
-        self.job.is_some()
-    }
-
-    pub fn last(&self) -> Option<&S> {
-        self.samples.back()
-    }
 }
 
 #[cfg(test)]
@@ -519,38 +449,5 @@ pub(crate) mod tests {
         let mut task: Task<u32> = Task::default();
         task.update(Msg::Finished(Ok(3)));
         assert_eq!(task.status, Status::Idle);
-    }
-
-    #[test]
-    fn live_keeps_a_bounded_history_and_stops_on_failure() {
-        let rt = runner();
-        let mut live: Live<usize> = Live::default();
-        live.start(rt.spawn(|tx| async move {
-            for i in 0..(HISTORY + 5) {
-                tx.send(LiveMsg::Sample(i));
-            }
-            tx.send(LiveMsg::Failed("gone".into()));
-        }));
-        let end = Instant::now() + Duration::from_secs(5);
-        while live.is_running() && Instant::now() < end {
-            live.poll();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert!(!live.is_running());
-        assert_eq!(live.samples.len(), HISTORY);
-        assert_eq!(live.last(), Some(&(HISTORY + 4)));
-        assert_eq!(live.error.as_deref(), Some("gone"));
-    }
-
-    #[test]
-    fn live_stop_keeps_samples() {
-        let rt = runner();
-        let mut live: Live<u8> = Live::default();
-        live.start(rt.spawn(|_tx| std::future::pending::<()>()));
-        live.update(LiveMsg::Sample(1));
-        live.stop();
-        assert!(!live.is_running());
-        live.update(LiveMsg::Sample(2));
-        assert_eq!(live.samples, [1]);
     }
 }

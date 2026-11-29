@@ -181,7 +181,7 @@ fn path_quotes_trimmed() {
 }
 
 #[test]
-fn form_builds_the_gui_operations() {
+fn form_builds_every_operation() {
     let with_path = |kind| {
         let mut fm = form(kind);
         fm.fields[PATH] = fm.fields[PATH].clone().with_value("song.wav");

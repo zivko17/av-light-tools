@@ -2,7 +2,6 @@
 #![forbid(unsafe_code)]
 
 mod cli;
-mod gui;
 mod jobs;
 mod tui;
 

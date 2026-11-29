@@ -8,7 +8,7 @@
 # portable mode: output goes to <exe folder>\_OUTPUT.
 
 # Default network adapter for `avlt net info`, `net speed`, `net setip`,
-# `net reset-nic` and the GUI.
+# `net reset-nic` and the terminal UI.
 # Default: the adapter that owns the default route.
 # iface = "Ethernet 2"
 

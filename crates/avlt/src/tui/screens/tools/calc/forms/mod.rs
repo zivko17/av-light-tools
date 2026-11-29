@@ -1,5 +1,5 @@
-//! One form per calculator, with the defaults of its core `XInput` and the examples the
-//! GUI started from (subnet `192.168.1.0/24`, a 10×5 LED wall of the first preset, ...),
+//! One form per calculator, with the defaults of its core `XInput` and a worked
+//! example to start from (subnet `192.168.1.0/24`, a 10×5 LED wall of the first preset, ...),
 //! and the reading of a form into the core's input. One file per group: network,
 //! video, audio, LED.
 //!

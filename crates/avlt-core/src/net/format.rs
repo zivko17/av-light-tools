@@ -1,4 +1,4 @@
-//! Number formatting and live statistics shared by the CLI and GUI network tools.
+//! Number formatting and live statistics shared by the CLI and TUI network tools.
 
 use std::time::Duration;
 
