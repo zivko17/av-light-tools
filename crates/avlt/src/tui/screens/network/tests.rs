@@ -618,6 +618,54 @@ mod changes {
         assert_eq!(ADMIN_LOOKUPS.load(SeqCst), 0, "not even looked up");
     }
 
+    static HELP_APPLIED: AtomicUsize = AtomicUsize::new(0);
+
+    /// A lookup that ends while the `?` help is open opens its "Set …?" dialog on top: the
+    /// help closes, and a `y` typed before the dialog is drawn applies nothing.
+    #[test]
+    fn ipconfig_dialog_is_never_hidden_under_help() {
+        let mut a = App::with_feeds(runner(), TuiConfig::default(), true, Feeds::default());
+        app_key(&mut a, ch('2'));
+        let scr = a.network_mut();
+        scr.set_adapters(Slot::Ready(sample::network_adapters()));
+        scr.ipconf.ops = IpOps {
+            apply: |_, _| {
+                HELP_APPLIED.fetch_add(1, SeqCst);
+                Ok(())
+            },
+            ..inert()
+        };
+        scr.ipconf.set_config(Ok(Config::default()));
+        scr.open(NetPane::IpConfig);
+        crate::tui::test_util::draw(&mut a, 170, 48);
+        app_key(&mut a, key(KeyCode::Enter));
+        assert!(a.network().ipconf.looking_up());
+        app_key(&mut a, ch('?'));
+        assert!(a.help_open(), "help opens while it looks up");
+        let end = Instant::now() + Duration::from_secs(5);
+        while a.network().ipconf.confirm.is_none() {
+            assert!(Instant::now() < end, "timed out");
+            a.handle(Event::Wake);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!a.help_open(), "the dialog closes the help");
+        // Typed ahead, before a draw: nothing.
+        assert!(app_key(&mut a, ch('y')).is_empty());
+        assert!(a.network().ipconf.confirm.is_some());
+        assert!(!a.network().busy());
+        let s = crate::tui::test_util::draw(&mut a, 170, 48);
+        assert!(s.contains("Set DHCP (automatic) on 'Ethernet'?"), "{s}");
+        assert!(!s.contains("Graphs: "), "no help over it\n{s}");
+        // `?` goes to the dialog, not to the help.
+        app_key(&mut a, ch('?'));
+        assert!(!a.help_open());
+        app_key(&mut a, key(KeyCode::Esc));
+        assert!(a.network().ipconf.confirm.is_none());
+        std::thread::sleep(Duration::from_millis(50));
+        a.handle(Event::Wake);
+        assert_eq!(HELP_APPLIED.load(SeqCst), 0, "never applied");
+    }
+
     static ONCE_APPLIED: AtomicUsize = AtomicUsize::new(0);
     static ONCE_RELEASE: AtomicBool = AtomicBool::new(false);
 

@@ -255,6 +255,12 @@ impl App {
         &self.feeds
     }
 
+    /// The `?` help is open.
+    #[cfg(test)]
+    pub(crate) fn help_open(&self) -> bool {
+        self.help
+    }
+
     /// The session's scan.
     #[cfg(test)]
     pub(crate) fn scan_state_mut(&mut self) -> &mut ScanState {
@@ -395,6 +401,9 @@ impl App {
             self.notice = Some((n, Instant::now()));
         }
         self.edid.follow(&self.feeds);
+        // A job that ends can open a screen dialog (an IP change's "Set …?"): never under
+        // the help, where it would be drawn hidden and still take `y`.
+        self.close_help_under_focus();
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k, &mut fx),
             Event::Mouse(m) => self.on_mouse(m, &mut fx),
@@ -429,7 +438,16 @@ impl App {
             // it gets here.
             Event::Key(_) | Event::Resize(..) | Event::Wake | Event::InputError(_) => {}
         }
+        self.close_help_under_focus();
         fx
+    }
+
+    /// Closes the `?` help when the screen's dialog or text field has the focus: what
+    /// takes the keys is always on top.
+    fn close_help_under_focus(&mut self) {
+        if self.help && self.screen().text_focus() {
+            self.help = false;
+        }
     }
 
     /// Keys go, in order, to: `Ctrl+C`/`Ctrl+P` (always), the palette, the quit dialog,
