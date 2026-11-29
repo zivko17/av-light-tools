@@ -2,6 +2,7 @@
 //!
 //! [`decode`] never fails: whatever cannot be decoded is listed in [`Edid::problems`].
 
+pub mod annotate;
 pub mod base;
 pub mod check;
 pub mod cta;
