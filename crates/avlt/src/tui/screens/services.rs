@@ -38,9 +38,42 @@ pub enum ServiceAction {
     RelaunchAdmin,
 }
 
+/// What the pane calls on the system. [`ServicesOps::system`] in the app; [`Default`] is
+/// inert in tests, so no test (on an administrator CI runner above all) restarts a service.
+#[derive(Clone, Copy)]
+pub struct ServicesOps {
+    pub restart: fn(&str) -> avlt_core::Result<ServiceStatus>,
+}
+
+impl ServicesOps {
+    /// The real one: `avlt_platform::sys::restart_service`.
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn system() -> ServicesOps {
+        ServicesOps {
+            restart: psys::restart_service,
+        }
+    }
+}
+
+impl Default for ServicesOps {
+    #[cfg(not(test))]
+    fn default() -> Self {
+        ServicesOps::system()
+    }
+
+    /// Nothing reaches the system from a test that forgot its doubles.
+    #[cfg(test)]
+    fn default() -> Self {
+        ServicesOps {
+            restart: |_| Err(avlt_core::Error::Other("not in tests".into())),
+        }
+    }
+}
+
 /// The services list, its dialog and the restart job.
 #[derive(Default)]
 pub struct ServicesPane {
+    pub(crate) ops: ServicesOps,
     list: ListState,
     /// The selected service, by name (the list is read again every few seconds).
     sel: Option<String>,
@@ -221,8 +254,8 @@ impl ServicesPane {
                 if self.restart.is_running() {
                     return;
                 }
-                self.restart
-                    .start(run(cx.runner, move |_| psys::restart_service(&name)));
+                let restart = self.ops.restart;
+                self.restart.start(run(cx.runner, move |_| restart(&name)));
             }
             ServiceAction::RelaunchAdmin => cx.effects.push(Effect::RelaunchAdmin),
         }
@@ -467,6 +500,40 @@ mod tests {
         let (fx, _) = press_as(&mut pane, &feeds, &r, true, &[key(KeyCode::Enter)]);
         assert!(fx.is_empty());
         assert!(!pane.busy());
+    }
+
+    static RESTARTS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// The default ops never restart a service in tests; a confirmed restart goes
+    /// through the pane's ops (a double here), on the runner.
+    #[test]
+    fn restart_runs_through_ops() {
+        let err = (ServicesOps::default().restart)("Audiosrv").unwrap_err();
+        assert!(err.to_string().contains("not in tests"), "{err}");
+        let r = runner();
+        let (mut pane, feeds) = sample_pane();
+        pane.ops = ServicesOps {
+            restart: |name| {
+                RESTARTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(avlt_core::Error::Other(format!("double {name}")))
+            },
+        };
+        press_as(&mut pane, &feeds, &r, true, &[key(KeyCode::Enter)]);
+        draw(&mut pane, &feeds, 170, 48);
+        press_as(&mut pane, &feeds, &r, true, &[ch('y')]);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let n = loop {
+            if let Some(n) = pane.poll() {
+                break n;
+            }
+            assert!(std::time::Instant::now() < end, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(
+            n.text.contains("Cannot restart the service: double"),
+            "{n:?}"
+        );
+        assert_eq!(RESTARTS.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

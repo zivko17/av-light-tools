@@ -90,9 +90,43 @@ fn mode_items(step: &ModeStep, feeds: &Feeds) -> Vec<String> {
     }
 }
 
+/// What the pane calls on the system. [`ModeOps::system`] in the app; [`Default`] is
+/// inert in tests, so no test changes a display mode.
+#[derive(Clone, Copy)]
+pub struct ModeOps {
+    /// Device name, mode, test only (`CDS_TEST`).
+    pub set_mode: fn(&str, DisplayMode, bool) -> avlt_core::Result<ModeChange>,
+}
+
+impl ModeOps {
+    /// The real one: `avlt_platform::sys::set_mode`.
+    #[cfg_attr(test, allow(dead_code))]
+    pub fn system() -> ModeOps {
+        ModeOps {
+            set_mode: psys::set_mode,
+        }
+    }
+}
+
+impl Default for ModeOps {
+    #[cfg(not(test))]
+    fn default() -> Self {
+        ModeOps::system()
+    }
+
+    /// Nothing reaches the system from a test that forgot its doubles.
+    #[cfg(test)]
+    fn default() -> Self {
+        ModeOps {
+            set_mode: |_, _, _| Err(avlt_core::Error::Other("not in tests".into())),
+        }
+    }
+}
+
 /// The mode box, its dialog and the change job.
 #[derive(Default)]
 pub struct ModePane {
+    pub(crate) ops: ModeOps,
     step: Option<ModeStep>,
     list: ListState,
     /// Where the list rows were drawn, for clicks, and how many there are.
@@ -282,9 +316,9 @@ impl ModePane {
         self.step = None;
         self.label = label;
         // `set_mode` asks the driver first (CDS_TEST) and changes nothing if it refuses.
-        self.change.start(run(cx.runner, move |_| {
-            psys::set_mode(&device_name, mode, false)
-        }));
+        let set_mode = self.ops.set_mode;
+        self.change
+            .start(run(cx.runner, move |_| set_mode(&device_name, mode, false)));
     }
 
     /// A click answers the dialog when open; else a click on a row selects it and the
@@ -552,6 +586,44 @@ mod tests {
         assert!(!pane.busy());
         // The box stays at the rate step.
         assert!(matches!(pane.step(), Some(ModeStep::Rate(..))));
+    }
+
+    static CHANGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    /// The default ops never change a mode in tests; a confirmed change goes through the
+    /// pane's ops (a double here), for real (not `CDS_TEST` only), on the runner.
+    #[test]
+    fn mode_change_runs_through_ops() {
+        let mode = DisplayMode {
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+        };
+        let err = (ModeOps::default().set_mode)("\\\\.\\DISPLAY1", mode, true).unwrap_err();
+        assert!(err.to_string().contains("not in tests"), "{err}");
+        let r = runner();
+        let (mut pane, feeds) = sample_pane();
+        pane.ops = ModeOps {
+            set_mode: |_, _, test_only| {
+                assert!(!test_only);
+                CHANGES.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(avlt_core::Error::Other("double".into()))
+            },
+        };
+        press(&mut pane, &feeds, &r, &[key(KeyCode::Enter); 3]);
+        draw(&mut pane, &feeds, 170, 48);
+        press(&mut pane, &feeds, &r, &[ch('y')]);
+        assert!(pane.busy());
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let n = loop {
+            if let Some(n) = pane.poll() {
+                break n;
+            }
+            assert!(std::time::Instant::now() < end, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert!(n.text.contains("Mode not changed: double"), "{n:?}");
+        assert_eq!(CHANGES.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
