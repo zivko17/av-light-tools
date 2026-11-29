@@ -141,7 +141,8 @@ pub fn empty_text(state: &ScanState) -> Option<Line<'static>> {
         return None;
     }
     let Some(target) = state.target_text() else {
-        return Some(Line::from(s("No network adapter with IPv4", AMBER)));
+        let color = if state.adapter_loading { DIM } else { AMBER };
+        return Some(Line::from(s(state.no_target_text(), color)));
     };
     Some(if state.running {
         dim_line(format!("Scanning {target}…"))
@@ -188,11 +189,12 @@ impl ScanScreen {
         &mut self,
         f: &mut Frame,
         area: Rect,
-        state: &ScanState,
+        state: &mut ScanState,
         feeds: &Feeds,
         marker: Marker,
     ) {
         let visible = self.sync(state);
+        let state: &ScanState = state;
         let [top, main] =
             Layout::vertical([Constraint::Length(3), Constraint::Fill(1)]).areas(area);
         self.render_top(f, top, state, feeds);
@@ -229,7 +231,6 @@ impl ScanScreen {
             .adapter
             .ready()
             .map_or_else(|| "—".to_string(), |a| a.name.clone());
-        spans.extend([s("  Interface ", DIM), s(iface, FG), s("   ", FG)]);
         let (done, total) = state.progress;
         let ratio = if total == 0 {
             0.0
@@ -237,18 +238,57 @@ impl ScanScreen {
             done as f64 / total as f64
         };
         let bar_color = if state.error.is_some() { RED } else { GREEN };
-        spans.extend(bar(ratio, 24, bar_color));
         let secs = scan_secs(state).map_or(String::new(), |t| format!(" · {t:.1} s"));
-        spans.push(s(format!("  {done}/{total}{secs}"), DIM));
         let [g, w, r] = level_counts(state);
-        spans.extend([
-            s(format!("    {} hosts  ", state.rows.len()), FG),
-            s(format!("● {g} "), GREEN),
-            s(format!("● {w} "), AMBER),
-            s(format!("● {r} "), RED),
-        ]);
+        let show_filter = self.filtering || !self.filter.value().is_empty();
+        // Room the filter needs (label and field), kept when the line is short.
+        let filter_w = if show_filter {
+            11 + u16::try_from(self.filter.value().chars().count() + 2).unwrap_or(u16::MAX)
+        } else {
+            0
+        };
+        // The middle of the line, fullest first: seconds, the counts, the interface
+        // and the bar's width give way so the range and the filter always show.
+        let middle = |secs_on: bool, counts: bool, iface_on: bool, bar_w: u16| {
+            let mut m = Vec::new();
+            if iface_on {
+                m.extend([s("  Interface ", DIM), s(iface.clone(), FG)]);
+            }
+            m.push(s("   ", FG));
+            if bar_w > 0 {
+                m.extend(bar(ratio, bar_w, bar_color));
+                m.push(s("  ", FG));
+            }
+            let secs = if secs_on { secs.as_str() } else { "" };
+            m.push(s(format!("{done}/{total}{secs}"), DIM));
+            m.push(s(format!("    {} hosts  ", state.rows.len()), FG));
+            if counts {
+                m.extend([
+                    s(format!("● {g} "), GREEN),
+                    s(format!("● {w} "), AMBER),
+                    s(format!("● {r} "), RED),
+                ]);
+            }
+            m
+        };
+        let left = crate::tui::chrome::line_width(&spans);
+        let room = inner.width.saturating_sub(left + filter_w);
+        let configs = [
+            (true, true, true, 24),
+            (false, true, true, 24),
+            (false, false, true, 24),
+            (false, false, true, 12),
+            (false, false, false, 12),
+            (false, false, false, 0),
+        ];
+        let mid = configs
+            .iter()
+            .map(|&(a, b, c, d)| middle(a, b, c, d))
+            .find(|m| crate::tui::chrome::line_width(m) <= room)
+            .unwrap_or_default();
+        spans.extend(mid);
         let filter_x;
-        if self.filtering || !self.filter.value().is_empty() {
+        if show_filter {
             spans.push(s("    Filter ", DIM));
             filter_x = inner.x + crate::tui::chrome::line_width(&spans);
             if self.filtering {
@@ -356,7 +396,7 @@ impl ScanScreen {
             ])
             .areas(inner);
             f.render_widget(Paragraph::new(info), i);
-            render_ping(f, c, row, marker);
+            render_ping(f, c, row, marker, self.paused());
             f.render_widget(Paragraph::new(actions), a);
         } else {
             let [i, c, a] = Layout::horizontal([
@@ -367,7 +407,7 @@ impl ScanScreen {
             .spacing(2)
             .areas(inner);
             f.render_widget(Paragraph::new(info), i);
-            render_ping(f, c, row, marker);
+            render_ping(f, c, row, marker, self.paused());
             f.render_widget(Paragraph::new(actions), a);
         }
     }
@@ -386,6 +426,7 @@ impl ScanScreen {
         let (ms, color) = latency_span(row.latency());
         let mut latency = vec![b(ms, color)];
         if let Some(p) = &row.ping
+            && row.ping_live
             && p.sent > 0
         {
             let loss = p.lost as f64 * 100.0 / p.sent as f64;
@@ -423,9 +464,9 @@ impl ScanScreen {
 
     fn action_lines(&self) -> Vec<Line<'static>> {
         let ping = if self.pinging() {
-            "stop ping"
+            "pause ping"
         } else {
-            "continuous ping"
+            "resume ping"
         };
         let mut lines = vec![Line::from(s("ACTIONS", DIM))];
         for (k, d) in [
@@ -440,18 +481,29 @@ impl ScanScreen {
     }
 }
 
-/// The last 60 s of the host's ping (`p`), or how to start it.
-fn render_ping(f: &mut Frame, area: Rect, row: &HostRow, marker: Marker) {
+/// The last 60 s of the host's ping, marked "paused" when it is not running.
+fn render_ping(f: &mut Frame, area: Rect, row: &HostRow, marker: Marker, paused: bool) {
     if area.height == 0 {
         return;
     }
-    let title = Line::from(s("PING LAST 60 s", DIM));
+    let mut title = vec![s("PING LAST 60 s", DIM)];
+    if !row.ping_live && row.ping.is_some() {
+        title.push(s("  paused", AMBER));
+    }
+    let title = Line::from(title);
     let Some(track) = row.ping.as_ref().filter(|t| t.sent > 0) else {
-        let lines = vec![
-            title,
-            Line::from(vec![s("press ", DIM), s("p", CYAN), s(" to ping", DIM)]),
-        ];
-        return f.render_widget(Paragraph::new(lines), area);
+        let hint = if paused {
+            Line::from(vec![
+                s("paused · press ", DIM),
+                s("p", CYAN),
+                s(" to resume", DIM),
+            ])
+        } else if row.ping_live {
+            dim_line("waiting for the first reply…")
+        } else {
+            dim_line("starting…")
+        };
+        return f.render_widget(Paragraph::new(vec![title, hint]), area);
     };
     let pts = track.hist.points();
     let top = (track.hist.max() * 1.2).max(1.0).ceil();

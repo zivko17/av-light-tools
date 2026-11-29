@@ -14,14 +14,21 @@ use crate::jobs::{Job, Runner};
 use crate::tui::feeds::{PingTrack, Slot, error_text};
 use crate::tui::palette::{Entry, Target};
 
+/// What Scan and Home say while the adapter is being read.
+pub const READING_ADAPTER: &str = "Reading network adapter…";
+/// What they say when it has no IPv4 (or could not be read).
+pub const NO_ADAPTER: &str = "No network adapter with IPv4";
+
 /// One host that answered.
 #[derive(Debug, Clone)]
 pub struct HostRow {
     pub host: ScanHost,
     /// Open ports, once `t` scanned them.
     pub ports: Option<Vec<u16>>,
-    /// The Scan screen's continuous ping of this host (`p`).
+    /// The Scan screen's ping of this host while selected (kept when it stops).
     pub ping: Option<PingTrack>,
+    /// The ping runs now; when not, the row shows the scan's latency again.
+    pub ping_live: bool,
     /// The name lookup finished (name, MAC and vendor are final).
     pub resolved: bool,
 }
@@ -39,15 +46,16 @@ impl HostRow {
             },
             ports: None,
             ping: None,
+            ping_live: false,
             resolved: false,
         }
     }
 
-    /// The latency shown for the row: the live ping's last reply when it runs (`None`
+    /// The latency shown for the row: the live ping's last reply while it runs (`None`
     /// for a timeout), else the scan's.
     pub fn latency(&self) -> Option<f64> {
         match &self.ping {
-            Some(p) if p.sent > 0 => p.last_ms,
+            Some(p) if self.ping_live && p.sent > 0 => p.last_ms,
             _ => Some(self.host.latency_ms as f64),
         }
     }
@@ -88,6 +96,8 @@ pub struct ScanState {
     pub error: Option<String>,
     /// Counts the scans started, so per-host jobs of an earlier scan can be dropped.
     pub generation: u64,
+    /// The adapter is still being read: no target yet, but no verdict either.
+    pub adapter_loading: bool,
     /// The user set the range (`R`): the adapter no longer changes it.
     user_target: bool,
     scanner: Scanner,
@@ -108,6 +118,7 @@ impl ScanState {
     /// Follows the adapter: its primary IPv4's /24, unless the user set a range. A
     /// failed read means no adapter; while loading, the last target stays.
     pub fn follow_adapter(&mut self, adapter: &Slot<Adapter>) {
+        self.adapter_loading = matches!(adapter, Slot::Loading);
         if self.user_target {
             return;
         }
@@ -124,8 +135,18 @@ impl ScanState {
 
     /// Sets the range the user typed (`R`).
     pub fn set_target(&mut self, target: (Ipv4Addr, u8)) {
+        self.adapter_loading = false;
         self.target = Some(target);
         self.user_target = true;
+    }
+
+    /// Why there is no target: still reading the adapter, or none with IPv4.
+    pub fn no_target_text(&self) -> &'static str {
+        if self.adapter_loading {
+            READING_ADAPTER
+        } else {
+            NO_ADAPTER
+        }
     }
 
     /// The target as `192.168.1.0/24`.
@@ -392,10 +413,20 @@ pub(crate) mod tests {
         let mut s = ScanState::default();
         s.follow_adapter(&Slot::Loading);
         assert_eq!(s.target, None);
+        assert_eq!(s.no_target_text(), READING_ADAPTER);
+        // Ready without IPv4: no target, and that is the verdict.
+        let bare = Adapter {
+            ipv4: Vec::new(),
+            ..adapter.clone()
+        };
+        s.follow_adapter(&Slot::Ready(bare));
+        assert_eq!(s.target, None);
+        assert_eq!(s.no_target_text(), NO_ADAPTER);
         s.follow_adapter(&Slot::Ready(adapter.clone()));
         assert_eq!(s.target_text().as_deref(), Some("192.168.1.0/24"));
         s.follow_adapter(&Slot::Failed("x".into()));
         assert_eq!(s.target, None);
+        assert_eq!(s.no_target_text(), NO_ADAPTER);
         s.set_target((Ipv4Addr::new(10, 0, 0, 0), 24));
         s.follow_adapter(&Slot::Ready(adapter));
         assert_eq!(s.target_text().as_deref(), Some("10.0.0.0/24"));

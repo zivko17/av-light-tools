@@ -1,5 +1,7 @@
 use std::net::Ipv4Addr;
 use std::sync::Arc;
+#[cfg(not(windows))]
+use std::time::{Duration, Instant};
 
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -45,7 +47,7 @@ fn press(
 }
 
 /// Draws the screen alone at `w`×`h`.
-fn draw(scr: &mut ScanScreen, state: &ScanState, feeds: &Feeds, w: u16, h: u16) -> String {
+fn draw(scr: &mut ScanScreen, state: &mut ScanState, feeds: &Feeds, w: u16, h: u16) -> String {
     let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
     term.draw(|f| scr.render(f, f.area(), state, feeds, Marker::Braille))
         .unwrap();
@@ -141,13 +143,13 @@ fn scan_no_adapter_message() {
     let r = runner();
     let mut state = ScanState::default();
     let mut scr = ScanScreen::default();
-    let s = draw(&mut scr, &state, &Feeds::default(), 170, 45);
+    let s = draw(&mut scr, &mut state, &Feeds::default(), 170, 45);
     assert!(s.contains("No network adapter with IPv4"), "{s}");
     let (fx, notice) = press(&mut scr, &mut state, &r, &[ch('s')]);
     assert!(fx.is_empty());
     let n = notice.expect("a notice");
     assert_eq!(n.text, "No network adapter with IPv4");
-    assert_eq!(n.level, Level::Warn);
+    assert_eq!(n.level, Some(Level::Warn));
     assert!(!state.running);
 }
 
@@ -155,10 +157,10 @@ fn scan_no_adapter_message() {
 fn scan_press_s_before_first_scan() {
     let mut state = ScanState::fixed(Some((Ipv4Addr::new(192, 168, 1, 0), 24)), Vec::new());
     let mut scr = ScanScreen::default();
-    let s = draw(&mut scr, &state, &Feeds::default(), 170, 45);
+    let s = draw(&mut scr, &mut state, &Feeds::default(), 170, 45);
     assert!(s.contains("Press s to scan 192.168.1.0/24"), "{s}");
     state.apply(alive(5, 1));
-    let s = draw(&mut scr, &state, &Feeds::default(), 170, 45);
+    let s = draw(&mut scr, &mut state, &Feeds::default(), 170, 45);
     assert!(s.contains("192.168.1.5"), "{s}");
 }
 
@@ -167,7 +169,7 @@ fn scan_copy_and_open() {
     let r = runner();
     let mut state = sample::scan_state();
     let mut scr = ScanScreen::default();
-    scr.select_ip(ip(71), &state);
+    scr.select_ip(ip(71), &mut state);
     assert_eq!(scr.selected_ip(&state), Some(ip(71)));
     let (fx, _) = press(&mut scr, &mut state, &r, &[ch('c'), ch('w'), ch('C')]);
     assert_eq!(
@@ -180,7 +182,7 @@ fn scan_copy_and_open() {
     );
     // No MAC yet: a notice instead.
     state.apply(alive(200, 1));
-    scr.select_ip(ip(200), &state);
+    scr.select_ip(ip(200), &mut state);
     let (fx, notice) = press(&mut scr, &mut state, &r, &[ch('C')]);
     assert!(fx.is_empty());
     assert!(notice.unwrap().text.contains("192.168.1.200"));
@@ -202,10 +204,10 @@ fn scan_rows_stream_and_selection_follows_host() {
     press(&mut scr, &mut state, &r, &[ch('s')]);
     super::state_tests::wait(&mut state);
     assert_eq!(state.rows.len(), 3);
-    scr.select_ip(ip(20), &state);
+    scr.select_ip(ip(20), &mut state);
     state.apply(alive(1, 1));
     press(&mut scr, &mut state, &r, &[]);
-    scr.sync(&state);
+    scr.sync(&mut state);
     assert_eq!(
         scr.selected_ip(&state),
         Some(ip(20)),
@@ -234,9 +236,9 @@ fn scan_range_edit() {
     press(&mut scr, &mut state, &r, &[ch('/'), ch('8')]);
     assert!(scr.range_error.is_some(), "/8 is too large");
     let (_, notice) = press(&mut scr, &mut state, &r, &[key(KeyCode::Enter)]);
-    assert_eq!(notice.unwrap().level, Level::Bad);
+    assert_eq!(notice.unwrap().level, Some(Level::Bad));
     assert!(scr.text_focus(), "stays open on an error");
-    let s = draw(&mut scr, &state, &Feeds::default(), 170, 45);
+    let s = draw(&mut scr, &mut state, &Feeds::default(), 170, 45);
     assert!(s.contains("10.0.0/8"), "{s}");
     press(
         &mut scr,
@@ -251,10 +253,10 @@ fn scan_range_edit() {
 
 #[test]
 fn scan_narrow_layout() {
-    let state = sample::scan_state();
+    let mut state = sample::scan_state();
     let mut scr = ScanScreen::default();
-    scr.select_ip(ip(71), &state);
-    let s = draw(&mut scr, &state, &sample::feeds(), 120, 27);
+    scr.select_ip(ip(71), &mut state);
+    let s = draw(&mut scr, &mut state, &sample::feeds(), 120, 27);
     let lines: Vec<&str> = s.lines().collect();
     let table = lines.iter().position(|l| l.contains("HOSTS")).unwrap();
     let detail = lines
@@ -265,7 +267,7 @@ fn scan_narrow_layout() {
     assert!(!lines[table].contains("192.168.1.71"), "not beside it\n{s}");
     assert!(s.contains("ptz-stage-r"), "{s}");
     // Wide: beside the table.
-    let s = draw(&mut scr, &state, &sample::feeds(), 170, 45);
+    let s = draw(&mut scr, &mut state, &sample::feeds(), 170, 45);
     let row = s.lines().find(|l| l.contains("HOSTS")).unwrap();
     assert!(row.contains("192.168.1.71"), "{s}");
 }
@@ -274,52 +276,123 @@ fn scan_narrow_layout() {
 fn scan_renders_at_all_sizes() {
     let mut state = sample::scan_state();
     let mut scr = ScanScreen::default();
-    scr.select_ip(ip(71), &state);
+    scr.select_ip(ip(71), &mut state);
     if let Some(row) = state.row_mut(ip(71)) {
         let mut t = crate::tui::feeds::PingTrack::new("192.168.1.71".into());
         for v in [Some(38.0), None, Some(40.0)] {
             t.record(v);
         }
         row.ping = Some(t);
+        row.ping_live = true;
     }
     for (w, h) in [(1, 1), (20, 5), (100, 27), (139, 37), (170, 45), (240, 70)] {
-        draw(&mut scr, &state, &sample::feeds(), w, h);
+        draw(&mut scr, &mut state, &sample::feeds(), w, h);
     }
-    let s = draw(&mut scr, &state, &sample::feeds(), 170, 45);
+    let s = draw(&mut scr, &mut state, &sample::feeds(), 170, 45);
     assert!(s.contains("PING LAST 60 s"), "{s}");
     assert!(s.contains("loss 33 %"), "{s}");
+}
+
+/// Polls until the selected host's ping got a reply or a timeout (3 s at most).
+#[cfg(not(windows))]
+fn wait_ping(scr: &mut ScanScreen, state: &mut ScanState, at: Ipv4Addr) {
+    let end = Instant::now() + Duration::from_secs(3);
+    let sent = |s: &ScanState| {
+        s.row(at)
+            .and_then(|r| r.ping.as_ref())
+            .map_or(0, |p| p.sent)
+    };
+    let before = sent(state);
+    while sent(state) == before && Instant::now() < end {
+        scr.poll(state);
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 // Linux has no ICMP: every ping times out, shown as a red "—".
 #[cfg(not(windows))]
 #[test]
-fn scan_ping_toggles_and_stops_on_move() {
+fn scan_ping_starts_after_settle_and_stops_on_move() {
     let r = runner();
     let mut state = sample::scan_state();
     let mut scr = ScanScreen::default();
-    scr.select_ip(ip(71), &state);
-    press(&mut scr, &mut state, &r, &[ch('p')]);
-    assert!(scr.pinging());
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
-    while state.row(ip(71)).unwrap().ping.as_ref().unwrap().sent == 0
-        && std::time::Instant::now() < end
-    {
-        scr.poll(&mut state);
-        std::thread::sleep(std::time::Duration::from_millis(10));
-    }
-    let row = state.row(ip(71)).unwrap();
-    assert_eq!(row.latency(), None, "a timeout");
-    let s = draw(&mut scr, &state, &sample::feeds(), 170, 45);
-    assert!(s.contains("stop ping"), "{s}");
-    press(&mut scr, &mut state, &r, &[key(KeyCode::Down)]);
-    assert!(!scr.pinging(), "moving stops the ping");
-    press(
-        &mut scr,
+    scr.select_ip(ip(71), &mut state);
+    let t0 = Instant::now();
+    scr.on_tick(t0, &mut state, &r);
+    assert!(!scr.pinging(), "not before the selection settles");
+    scr.on_tick(
+        t0 + PING_SETTLE + Duration::from_millis(100),
         &mut state,
         &r,
-        &[key(KeyCode::Up), ch('p'), ch('p')],
     );
-    assert!(!scr.pinging(), "p again stops it");
+    assert!(scr.pinging(), "starts by itself");
+    wait_ping(&mut scr, &mut state, ip(71));
+    let row = state.row(ip(71)).unwrap();
+    assert!(row.ping_live);
+    assert_eq!(row.latency(), None, "a timeout");
+    let s = draw(&mut scr, &mut state, &sample::feeds(), 170, 45);
+    assert!(s.contains("pause ping") && s.contains("—"), "{s}");
+    // Moving stops it; the old row shows the scan's latency again.
+    press(&mut scr, &mut state, &r, &[key(KeyCode::Down)]);
+    assert!(!scr.pinging(), "moving stops the ping");
+    let old = state.row(ip(71)).unwrap();
+    assert!(!old.ping_live && old.ping.is_some());
+    assert_eq!(old.latency(), Some(38.0), "no stale latency");
+    // Scrolling on: nothing starts until the new selection settles.
+    scr.on_tick(Instant::now(), &mut state, &r);
+    assert!(!scr.pinging());
+    scr.on_tick(Instant::now() + PING_SETTLE, &mut state, &r);
+    assert!(scr.pinging());
+    assert_eq!(scr.selected_ip(&state), Some(ip(80)));
+}
+
+#[cfg(not(windows))]
+#[test]
+fn scan_p_pauses_and_resumes() {
+    let r = runner();
+    let mut state = sample::scan_state();
+    let mut scr = ScanScreen::default();
+    scr.select_ip(ip(71), &mut state);
+    scr.on_tick(Instant::now() + PING_SETTLE, &mut state, &r);
+    wait_ping(&mut scr, &mut state, ip(71));
+    press(&mut scr, &mut state, &r, &[ch('p')]);
+    assert!(!scr.pinging() && scr.paused());
+    let row = state.row(ip(71)).unwrap();
+    assert_eq!(row.latency(), Some(38.0), "paused: the scan's latency");
+    let sent = row.ping.as_ref().unwrap().sent;
+    let s = draw(&mut scr, &mut state, &sample::feeds(), 170, 45);
+    assert!(s.contains("PING LAST 60 s  paused"), "{s}");
+    assert!(s.contains("resume ping"), "{s}");
+    // Ticks do not restart a paused ping.
+    scr.on_tick(Instant::now() + PING_SETTLE * 4, &mut state, &r);
+    assert!(!scr.pinging());
+    // `p` resumes at once and keeps the graph.
+    press(&mut scr, &mut state, &r, &[ch('p')]);
+    assert!(scr.pinging() && !scr.paused());
+    wait_ping(&mut scr, &mut state, ip(71));
+    assert!(state.row(ip(71)).unwrap().ping.as_ref().unwrap().sent > sent);
+}
+
+#[cfg(not(windows))]
+#[test]
+fn scan_leave_and_no_target_scan_keep_or_stop_ping() {
+    let r = runner();
+    let mut state = sample::scan_state();
+    let mut scr = ScanScreen::default();
+    scr.select_ip(ip(71), &mut state);
+    scr.on_tick(Instant::now() + PING_SETTLE, &mut state, &r);
+    assert!(scr.pinging());
+    // `s` with no target: a notice, and the ping keeps running.
+    state.target = None;
+    let (_, notice) = press(&mut scr, &mut state, &r, &[ch('s')]);
+    assert!(notice.is_some());
+    assert!(scr.pinging(), "s without a target leaves the ping alone");
+    // Leaving the tab stops it; back on the tab it starts again after settling.
+    scr.leave(&mut state);
+    assert!(!scr.pinging());
+    assert!(!state.row(ip(71)).unwrap().ping_live);
+    scr.on_tick(Instant::now() + PING_SETTLE, &mut state, &r);
+    assert!(scr.pinging());
 }
 
 // Port scan of this machine (nothing listens on the common ports in CI, or some do:
@@ -336,9 +409,12 @@ fn scan_ports_of_localhost() {
         latency_ms: 0,
     });
     let mut scr = ScanScreen::default();
-    scr.select_ip(local, &state);
+    scr.select_ip(local, &mut state);
     press(&mut scr, &mut state, &r, &[ch('t')]);
     assert!(scr.scanning_ports() && scr.busy());
+    // `s` with no target leaves the port scan running.
+    press(&mut scr, &mut state, &r, &[ch('s')]);
+    assert!(scr.scanning_ports());
     let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
     while scr.scanning_ports() && std::time::Instant::now() < end {
         scr.poll(&mut state);

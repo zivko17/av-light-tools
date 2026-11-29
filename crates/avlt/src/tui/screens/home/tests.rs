@@ -43,7 +43,8 @@ fn home_renders_loading_feeds() {
     for (w, h) in [(100, 30), (139, 40), (170, 48), (240, 70)] {
         let s = draw(&mut a, w, h);
         assert!(s.contains("…"), "{s}");
-        assert!(s.contains("No network adapter with IPv4"), "{s}");
+        assert!(s.contains("Reading network adapter…"), "{s}");
+        assert!(!s.contains("No network adapter with IPv4"), "{s}");
     }
 }
 
@@ -130,15 +131,22 @@ fn home_click_focuses_panel() {
 
 #[test]
 fn home_s_without_adapter_is_a_notice() {
+    let s_key = || Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    // Still loading: a plain notice, no warning.
     let mut a = app(Feeds::default());
-    assert!(
-        a.handle(Event::Key(KeyEvent::new(
-            KeyCode::Char('s'),
-            KeyModifiers::NONE
-        )))
-        .is_empty()
-    );
+    assert!(a.handle(s_key()).is_empty());
+    let s = draw(&mut a, 170, 48);
+    let footer = s.lines().last().unwrap();
+    assert!(footer.contains("Reading network adapter…"), "{footer}");
+    // Read, but without IPv4: the warning, in the panel and on `s`.
+    let mut feeds = Feeds::default();
+    let mut adapter = sample::adapter();
+    adapter.ipv4.clear();
+    feeds.adapter = crate::tui::feeds::Slot::Ready(adapter);
+    let mut a = app(feeds);
+    a.handle(s_key());
     let s = draw(&mut a, 170, 48);
     let footer = s.lines().last().unwrap();
     assert!(footer.contains("No network adapter with IPv4"), "{footer}");
+    assert_eq!(s.matches("No network adapter with IPv4").count(), 2, "{s}");
 }

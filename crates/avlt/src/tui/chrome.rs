@@ -118,7 +118,10 @@ pub fn render_footer(
     if let Some(n) = notice {
         let line = Line::from(vec![
             Span::raw(" "),
-            Span::styled(n.text.clone(), Style::new().fg(level_color(n.level)).bold()),
+            Span::styled(
+                n.text.clone(),
+                Style::new().fg(n.level.map_or(DIM, level_color)).bold(),
+            ),
         ]);
         return f.render_widget(Paragraph::new(line), area);
     }

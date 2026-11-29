@@ -5,7 +5,7 @@ mod state;
 mod view;
 
 use std::net::Ipv4Addr;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use avlt_core::net::COMMON_PORTS;
 use avlt_core::net::target::parse_scan_target;
@@ -28,8 +28,10 @@ pub(crate) use state::tests as state_tests;
 
 /// Rows the mouse wheel moves.
 const WHEEL_ROWS: isize = 3;
-/// How often the selected host is pinged (`p`).
+/// How often the selected host is pinged.
 const PING_EVERY: Duration = Duration::from_secs(1);
+/// How long a selection must stay before its ping starts (no burst while scrolling).
+pub const PING_SETTLE: Duration = Duration::from_millis(500);
 
 /// Table order (`o` rotates).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -71,9 +73,11 @@ struct HostJob<M> {
 /// Starts a scan, or says why it cannot (shared by Home and Scan).
 pub fn start_scan(state: &mut ScanState, cx: &mut Cx) {
     if state.target.is_none() {
+        // Still reading the adapter: a plain message, not a warning.
+        let level = (!state.adapter_loading).then_some(Level::Warn);
         cx.notice = Some(Notice {
-            text: "No network adapter with IPv4".into(),
-            level: Level::Warn,
+            text: state.no_target_text().into(),
+            level,
         });
         return;
     }
@@ -94,6 +98,10 @@ pub struct ScanScreen {
     /// The selected host, kept while rows arrive or the order changes.
     selected: Option<Ipv4Addr>,
     ping: Option<HostJob<Option<f64>>>,
+    /// `p` paused the selected host's ping (until `p` again or another host).
+    paused: bool,
+    /// When the selected host was selected: its ping starts [`PING_SETTLE`] later.
+    selected_at: Option<Instant>,
     ports: Option<HostJob<Vec<u16>>>,
     /// Where the table rows were drawn (below the header), for clicks.
     table_body: Rect,
@@ -116,7 +124,7 @@ impl Screen for ScanScreen {
             ("o", "sort"),
             ("s", "scan"),
             ("R", "range"),
-            ("p", "ping"),
+            ("p", "pause ping"),
             ("t", "ports"),
             ("w", "web"),
             ("c/C", "copy IP/MAC"),
@@ -189,7 +197,7 @@ impl ScanScreen {
 
     /// Keeps the selection on the same host while rows come and go (else clamps it),
     /// and stops the per-host jobs when the selected host changes.
-    fn sync(&mut self, state: &ScanState) -> Vec<usize> {
+    fn sync(&mut self, state: &mut ScanState) -> Vec<usize> {
         let visible = self.visible(state);
         let pos = self
             .selected
@@ -202,8 +210,9 @@ impl ScanScreen {
         visible
     }
 
-    /// Records the host now selected; a new one stops the old one's ping and port scan.
-    fn after_move(&mut self, state: &ScanState, visible: &[usize]) {
+    /// Records the host now selected; a new one stops the old one's ping and port scan,
+    /// and its own ping starts after [`PING_SETTLE`] (see [`ScanScreen::on_tick`]).
+    fn after_move(&mut self, state: &mut ScanState, visible: &[usize]) {
         let now = self
             .list
             .selected()
@@ -211,14 +220,43 @@ impl ScanScreen {
             .and_then(|&i| state.rows.get(i))
             .map(|r| r.host.ip);
         if now != self.selected {
-            self.ping = None;
+            self.stop_ping(state);
             self.ports = None;
+            self.paused = false;
+            self.selected_at = now.map(|_| Instant::now());
         }
         self.selected = now;
     }
 
+    /// Stops the ping; its row falls back to the scan's latency, the graph stays.
+    fn stop_ping(&mut self, state: &mut ScanState) {
+        if let Some(j) = self.ping.take()
+            && let Some(row) = state.row_mut(j.ip)
+        {
+            row.ping_live = false;
+        }
+    }
+
+    /// Starts the selected host's ping once the selection has settled, unless paused.
+    pub fn on_tick(&mut self, now: Instant, state: &mut ScanState, runner: &Runner) {
+        let settled = self
+            .selected_at
+            .is_some_and(|t| now.saturating_duration_since(t) >= PING_SETTLE);
+        if self.ping.is_none() && !self.paused && settled {
+            self.start_ping(state, runner);
+        }
+    }
+
+    /// Leaving the tab: the ping stops, and starts again (after settling) on return.
+    pub fn leave(&mut self, state: &mut ScanState) {
+        self.stop_ping(state);
+        if self.selected.is_some() {
+            self.selected_at = Some(Instant::now());
+        }
+    }
+
     /// Selects `ip` (from the palette), clearing a filter that hides it.
-    pub fn select_ip(&mut self, ip: Ipv4Addr, state: &ScanState) {
+    pub fn select_ip(&mut self, ip: Ipv4Addr, state: &mut ScanState) {
         if state.row(ip).is_none() {
             return;
         }
@@ -234,9 +272,10 @@ impl ScanScreen {
 
     /// Applies what the per-host jobs posted; drops them when a new scan started.
     pub fn poll(&mut self, state: &mut ScanState) {
-        let stale = |g: u64| g != state.generation;
+        let generation = state.generation;
+        let stale = |g: u64| g != generation;
         if self.ping.as_ref().is_some_and(|j| stale(j.generation)) {
-            self.ping = None;
+            self.stop_ping(state);
         }
         if self.ports.as_ref().is_some_and(|j| stale(j.generation)) {
             self.ports = None;
@@ -257,6 +296,11 @@ impl ScanScreen {
             }
             self.ports = None;
         }
+    }
+
+    /// The user paused the selected host's ping.
+    pub fn paused(&self) -> bool {
+        self.paused
     }
 
     /// The selected host's ping runs.
@@ -289,11 +333,9 @@ impl ScanScreen {
         let len = visible.len();
         let page = usize::from(self.table_body.height).max(1);
         match key.code {
-            KeyCode::Char('s') => {
-                start_scan(state, cx);
-                self.ping = None;
-                self.ports = None;
-            }
+            // A new scan drops the per-host jobs through `generation` (see `poll`); no
+            // scan (no target) leaves them running.
+            KeyCode::Char('s') => start_scan(state, cx),
             KeyCode::Char('R') => {
                 self.editing_range = true;
                 self.range_error = None;
@@ -339,7 +381,7 @@ impl ScanScreen {
                     Some((ip, None)) => {
                         cx.notice = Some(Notice {
                             text: format!("No MAC known for {ip}"),
-                            level: Level::Warn,
+                            level: Some(Level::Warn),
                         });
                     }
                     None => {}
@@ -363,7 +405,7 @@ impl ScanScreen {
                     self.range_error = Some(e.to_string());
                     cx.notice = Some(Notice {
                         text: e.to_string(),
-                        level: Level::Bad,
+                        level: Some(Level::Bad),
                     });
                 }
             },
@@ -380,18 +422,28 @@ impl ScanScreen {
         }
     }
 
-    /// `p`: starts or stops pinging the selected host every second.
+    /// `p`: pauses or resumes the selected host's ping.
     fn toggle_ping(&mut self, state: &mut ScanState, runner: &Runner) {
-        if self.ping.take().is_some() {
-            return;
+        if self.ping.is_some() {
+            self.stop_ping(state);
+            self.paused = true;
+        } else {
+            self.paused = false;
+            self.start_ping(state, runner);
         }
+    }
+
+    /// Pings the selected host every second, continuing its graph if it has one.
+    fn start_ping(&mut self, state: &mut ScanState, runner: &Runner) {
         let Some(ip) = self.selected else {
             return;
         };
         let Some(row) = state.row_mut(ip) else {
             return;
         };
-        row.ping = Some(crate::tui::feeds::PingTrack::new(ip.to_string()));
+        row.ping
+            .get_or_insert_with(|| crate::tui::feeds::PingTrack::new(ip.to_string()));
+        row.ping_live = true;
         let job = runner.spawn(move |tx| async move {
             let mut tick = tokio::time::interval(PING_EVERY);
             loop {
@@ -432,7 +484,7 @@ impl ScanScreen {
     }
 
     /// A click selects the row under it; the wheel moves the selection by three rows.
-    pub fn on_mouse(&mut self, m: MouseEvent, state: &ScanState) {
+    pub fn on_mouse(&mut self, m: MouseEvent, state: &mut ScanState) {
         let visible = self.sync(state);
         let len = visible.len();
         match m.kind {

@@ -122,7 +122,8 @@ pub enum Effect {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Notice {
     pub text: String,
-    pub level: Level,
+    /// The traffic-light color; `None` for a plain, dimmed message.
+    pub level: Option<Level>,
 }
 
 /// What a screen gets when it handles an event: the runner to start jobs, whether the
@@ -176,6 +177,9 @@ impl App {
     /// The app over `feeds` as given (tests pass `Feeds::default()`, which reads nothing).
     pub(crate) fn with_feeds(runner: Runner, config: TuiConfig, admin: bool, feeds: Feeds) -> App {
         let wt_session = std::env::var_os("WT_SESSION").is_some();
+        let mut scan_state = ScanState::default();
+        // Before the first event: the first draw already knows the adapter is loading.
+        scan_state.follow_adapter(&feeds.adapter);
         App {
             runner,
             admin,
@@ -185,7 +189,7 @@ impl App {
             palette: Palette::new(),
             marker: graph_marker(config.graphs, wt_session),
             feeds,
-            scan_state: ScanState::default(),
+            scan_state,
             home: HomeScreen::default(),
             scan: ScanScreen::default(),
             too_small: false,
@@ -203,6 +207,9 @@ impl App {
     }
 
     pub fn set_tab(&mut self, tab: Tab) {
+        if self.tab == Tab::Scan && tab != Tab::Scan {
+            self.scan.leave(&mut self.scan_state);
+        }
         self.tab = tab;
         self.help = false;
     }
@@ -272,7 +279,7 @@ impl App {
         self.notice = Some((
             Notice {
                 text: text.into(),
-                level,
+                level: Some(level),
             },
             Instant::now(),
         ));
@@ -305,6 +312,10 @@ impl App {
             Event::Mouse(m) => self.on_mouse(m, &mut fx),
             Event::Tick => {
                 self.feeds.on_tick(Instant::now(), &self.runner);
+                if self.tab == Tab::Scan {
+                    self.scan
+                        .on_tick(Instant::now(), &mut self.scan_state, &self.runner);
+                }
                 if self.current_notice().is_none() {
                     self.notice = None;
                 }
@@ -395,7 +406,7 @@ impl App {
     fn finish(&mut self, effects: Vec<Effect>, notice: Option<Notice>, fx: &mut Vec<Effect>) {
         fx.extend(effects);
         if let Some(n) = notice {
-            self.notify(n.text, n.level);
+            self.notice = Some((n, Instant::now()));
         }
     }
 
@@ -441,7 +452,7 @@ impl App {
             Target::Tab(tab) => self.set_tab(tab),
             Target::Host(ip) => {
                 self.set_tab(Tab::Scan);
-                self.scan.select_ip(ip, &self.scan_state);
+                self.scan.select_ip(ip, &mut self.scan_state);
             }
             // EDID selects the display once it exists (Task 12).
             Target::Display(_) => self.set_tab(Tab::Edid),
@@ -485,7 +496,7 @@ impl App {
         // The active screen; the placeholders have nothing to click.
         match self.tab {
             Tab::Home => self.home.on_mouse(m),
-            Tab::Scan => self.scan.on_mouse(m, &self.scan_state),
+            Tab::Scan => self.scan.on_mouse(m, &mut self.scan_state),
             _ => {}
         }
     }
@@ -514,7 +525,7 @@ impl App {
             }
             Tab::Scan => {
                 self.scan
-                    .render(f, body, &self.scan_state, &self.feeds, self.marker);
+                    .render(f, body, &mut self.scan_state, &self.feeds, self.marker);
             }
             _ => chrome::render_placeholder(f, body, self.tab),
         }
@@ -1003,15 +1014,11 @@ mod tests {
         );
         a.handle(code(KeyCode::Enter));
         assert_eq!(a.tab(), Tab::Scan);
-        // No adapter in tests: a notice instead of a scan.
+        // The adapter is still loading in tests: a plain notice instead of a scan.
         let s = draw(&mut a, 170, 48);
-        assert!(
-            s.lines()
-                .last()
-                .unwrap()
-                .contains("No network adapter with IPv4"),
-            "{s}"
-        );
+        let footer = s.lines().last().unwrap();
+        assert!(footer.contains("Reading network adapter…"), "{s}");
+        assert!(!s.contains("No network adapter with IPv4"), "{s}");
     }
 
     #[test]
@@ -1082,5 +1089,43 @@ mod tests {
         a.handle(key('?'));
         let s = draw(&mut a, 170, 48);
         assert!(s.contains("1-8"), "the help still lists the tab keys");
+    }
+
+    #[test]
+    fn scan_filter_visible_when_narrow() {
+        for w in [100, 120, 139, 170] {
+            let mut a = sample_scan_app();
+            a.handle(key('3'));
+            a.handle(key('/'));
+            typed(&mut a, "pana");
+            let s = draw(&mut a, w, 30);
+            let top = s.lines().nth(3).unwrap();
+            assert!(top.contains("Filter") && top.contains("pana"), "{w}: {top}");
+            assert!(top.contains("192.168.1.0/24"), "{w}: {top}");
+            // Still shown once the field is closed.
+            a.handle(code(KeyCode::Enter));
+            let s = draw(&mut a, w, 30);
+            assert!(s.lines().nth(3).unwrap().contains(" pana "), "{w}\n{s}");
+        }
+    }
+
+    // Starts a real (Linux: always timing out) ping of the selected host.
+    #[cfg(not(windows))]
+    #[test]
+    fn scan_ping_follows_ticks_and_tab() {
+        let mut a = sample_scan_app();
+        a.go_to(Target::Host(ip(71)), &mut Vec::new());
+        a.handle(Event::Tick);
+        assert!(
+            !a.scan_screen().0.pinging(),
+            "waits for the selection to settle"
+        );
+        std::thread::sleep(crate::tui::screens::scan::PING_SETTLE);
+        a.handle(Event::Tick);
+        assert!(a.scan_screen().0.pinging());
+        a.handle(key('1'));
+        assert!(!a.scan_screen().0.pinging(), "leaving Scan stops it");
+        a.handle(Event::Tick);
+        assert!(!a.scan_screen().0.pinging(), "Home does not start it");
     }
 }
