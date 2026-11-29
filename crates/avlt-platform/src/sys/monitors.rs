@@ -49,7 +49,8 @@ fn wide_text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
-/// The connector paired with GDI device `device` (case-insensitive).
+/// The connector paired with GDI device `device` (case-insensitive). Cloned paths share a
+/// source, so they take the first path's connector.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn connector_for(device: &str, pairs: &[(String, Connector)]) -> Option<Connector> {
     pairs
@@ -108,10 +109,6 @@ mod imp {
     use crate::{Error, Result};
 
     const MONITORINFOF_PRIMARY: u32 = 1;
-
-    fn wide_str(buf: &[u16]) -> String {
-        wide_text(buf)
-    }
 
     fn devmode() -> DEVMODEW {
         DEVMODEW {
@@ -173,7 +170,7 @@ mod imp {
             .map(|(info, index)| {
                 let r = info.monitorInfo.rcMonitor;
                 let w = info.monitorInfo.rcWork;
-                let device_name = wide_str(&info.szDevice);
+                let device_name = wide_text(&info.szDevice);
                 let refresh_hz = current_settings(&device_name)
                     .map(|dm| dm.dmDisplayFrequency)
                     .filter(|&hz| hz > 1);
@@ -415,11 +412,11 @@ mod imp {
                 continue;
             }
             index += 1;
-            let device_name = wide_str(&adapter.DeviceName);
+            let device_name = wide_text(&adapter.DeviceName);
             let monitor = display_device(Some(&device_name), 0).and_then(|m| {
-                pnp_id(&wide_str(&m.DeviceID))
+                pnp_id(&wide_text(&m.DeviceID))
                     .and_then(|id| unique_model(&id, &models))
-                    .or_else(|| Some(wide_str(&m.DeviceString)))
+                    .or_else(|| Some(wide_text(&m.DeviceString)))
                     .filter(|s| !s.trim().is_empty())
             });
             let current = current_settings(&device_name);
@@ -432,7 +429,7 @@ mod imp {
             modes.dedup();
             list.push(Display {
                 index,
-                name: monitor.unwrap_or_else(|| wide_str(&adapter.DeviceString)),
+                name: monitor.unwrap_or_else(|| wide_text(&adapter.DeviceString)),
                 primary: adapter.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE
                     == DISPLAY_DEVICE_PRIMARY_DEVICE,
                 current: current.as_ref().map(mode_of),

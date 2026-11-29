@@ -112,11 +112,13 @@ pub fn pick_mode(
 pub fn connector_from_output_technology(v: i32) -> Connector {
     match v {
         5 => Connector::Hdmi,
-        10 | 11 => Connector::DisplayPort,
+        10 => Connector::DisplayPort,
         4 => Connector::Dvi,
         0 => Connector::Vga,
-        i32::MIN => Connector::Internal, // 0x8000_0000 as a signed value
-        13 | 16 => Connector::Usb,
+        // 11 eDP, 13 UDI embedded, 6 LVDS, 0x8000_0000 INTERNAL (as a signed value).
+        11 | 13 | 6 | i32::MIN => Connector::Internal,
+        // 16 INDIRECT_WIRED (e.g. DisplayLink), 18 DISPLAYPORT_USB_TUNNEL (USB-C).
+        16 | 18 => Connector::Usb,
         _ => Connector::Other,
     }
 }
@@ -131,12 +133,14 @@ mod tests {
         for (v, c) in [
             (5, Hdmi),
             (10, DisplayPort),
-            (11, DisplayPort),
+            (11, Internal),
+            (13, Internal),
+            (6, Internal),
             (4, Dvi),
             (0, Vga),
             (0x8000_0000u32 as i32, Internal),
-            (13, Usb),
             (16, Usb),
+            (18, Usb),
             (99, Other),
             (-1, Other),
         ] {
