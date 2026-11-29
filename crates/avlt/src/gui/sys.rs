@@ -15,9 +15,9 @@ use avlt_platform::sys as psys;
 use eframe::egui::{self, RichText, Ui};
 use serde_json::Value;
 
-use super::task::{Live, LiveMsg, Status, Task};
 use super::widgets::{self, Confirm, Series, to_value};
 use super::{Cx, tabs, theme};
+use crate::jobs::{Live, LiveMsg, Status, Task};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -729,8 +729,8 @@ fn mode_text(m: DisplayMode) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::task::Msg;
-    use crate::gui::task::tests::runner;
+    use crate::jobs::Msg;
+    use crate::jobs::tests::runner;
 
     fn p(name: &str, pid: u32, critical: bool) -> ProcessInfo {
         ProcessInfo {
@@ -760,7 +760,7 @@ mod tests {
         let mut page = SysPage::default();
         let list = vec![p("svchost.exe", 900, true), p("notepad.exe", 1234, false)];
         page.matches.start(rt.run(move |_| Ok(list)));
-        crate::gui::task::tests::wait(&mut page.matches);
+        crate::jobs::tests::wait(&mut page.matches);
         page.selected = vec![900];
         page.request_kill();
         assert!(

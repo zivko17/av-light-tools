@@ -11,10 +11,10 @@ use avlt_platform::media as pmedia;
 use avlt_platform::paths::KnownFolder;
 use eframe::egui::{self, Ui};
 
-use super::task::{Msg, Task};
 use super::widgets;
 use super::{Cx, theme};
 use crate::cli::env;
+use crate::jobs::{Msg, Task};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpKind {
@@ -343,8 +343,8 @@ impl MediaPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::task::Status;
-    use crate::gui::task::tests::runner;
+    use crate::jobs::Status;
+    use crate::jobs::tests::runner;
 
     #[test]
     fn the_form_builds_the_cli_operation() {

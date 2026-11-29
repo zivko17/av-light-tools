@@ -3,7 +3,7 @@
 //!
 //! Each section keeps its state in a plain struct with an `update(msg)` style API
 //! (tested without a window) and draws it in `ui`. Long operations run on the
-//! [`task::Runner`] runtime and never block the UI thread.
+//! [`crate::jobs::Runner`] runtime and never block the UI thread.
 
 pub mod calc;
 pub mod edid;
@@ -11,16 +11,16 @@ pub mod media;
 pub mod ndi;
 pub mod net;
 pub mod sys;
-pub mod task;
 pub mod theme;
 pub mod widgets;
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use avlt_core::{Error, Result};
 use eframe::egui;
 
-use task::{Repaint, Runner};
+use crate::jobs::{Runner, Wake};
 
 /// The sidebar sections, in display order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,12 +80,21 @@ pub struct App {
     ndi: ndi::NdiPage,
 }
 
+/// Wakes the egui event loop when a job posts a message.
+struct EguiWake(egui::Context);
+
+impl Wake for EguiWake {
+    fn wake(&self) {
+        self.0.request_repaint();
+    }
+}
+
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Result<App> {
         theme::apply(&cc.egui_ctx);
         Ok(App {
             section: Section::Network,
-            runner: Runner::new(Repaint::new(cc.egui_ctx.clone()))?,
+            runner: Runner::new(Arc::new(EguiWake(cc.egui_ctx.clone())), "avlt-gui-worker")?,
             admin: avlt_platform::admin::is_admin(),
             notice: None,
             calc: calc::CalcPage::default(),

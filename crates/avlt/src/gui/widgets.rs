@@ -5,8 +5,8 @@ use eframe::egui::{self, Color32, RichText, Ui};
 use serde::Serialize;
 use serde_json::Value;
 
-use super::task::{HISTORY, Status, Task};
 use super::{Cx, theme};
+use crate::jobs::{HISTORY, Status, Task};
 
 // ---------------------------------------------------------------- values as text
 

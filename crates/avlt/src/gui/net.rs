@@ -16,10 +16,10 @@ use avlt_platform::net::{self as pnet, TrafficMeter};
 use eframe::egui::{self, RichText, Ui};
 use serde_json::Value;
 
-use super::task::{Live, LiveMsg, Msg, Status, Task};
 use super::widgets::{self, Confirm, Series, to_value};
 use super::{Cx, tabs, theme};
 use crate::cli::env;
+use crate::jobs::{Live, LiveMsg, Msg, Status, Task};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -837,7 +837,7 @@ fn live_error(ui: &mut Ui, error: &Option<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::task::tests::{runner, wait};
+    use crate::jobs::tests::{runner, wait};
 
     fn result(n: usize) -> ScanResult {
         ScanResult {

@@ -3,6 +3,7 @@
 
 mod cli;
 mod gui;
+mod jobs;
 
 use std::process::ExitCode;
 

@@ -6,9 +6,9 @@ use std::path::PathBuf;
 use avlt_platform::ndi::{self, NdiApp, NdiCheck, NdiConfig, NdiInstall, NdiServices};
 use eframe::egui::{self, Ui};
 
-use super::task::Task;
 use super::widgets;
 use super::{Cx, tabs, theme};
+use crate::jobs::Task;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -150,8 +150,8 @@ impl NdiPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gui::task::Status;
-    use crate::gui::task::tests::{runner, wait};
+    use crate::jobs::Status;
+    use crate::jobs::tests::{runner, wait};
 
     #[test]
     fn check_goes_running_then_failed_or_idle_on_cancel() {

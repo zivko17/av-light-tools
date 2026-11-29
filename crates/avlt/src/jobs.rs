@@ -1,12 +1,12 @@
-//! Background work for the GUI.
+//! Background work shared by the GUI and the TUI.
 //!
 //! Long operations run on a Tokio runtime of their own (never on the UI thread) and post
-//! messages over a channel; the UI drains the channel every frame. Every job can be
+//! messages over a channel; the UI drains the channel on every frame or tick. Every job can be
 //! cancelled: the cancel flag is set (blocking work checks it), the async task is aborted
 //! and the receiver is dropped, so late messages of a cancelled job are never seen.
 //!
 //! The state types here ([`Task`], [`Live`]) are plain structs with an `update(msg)`
-//! function, so their transitions are tested without a window.
+//! function, so their transitions are tested without a UI.
 
 use std::collections::VecDeque;
 use std::future::Future;
@@ -15,28 +15,27 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 
 use avlt_core::Result;
-use eframe::egui;
 
-/// Wakes the UI when a job posts a message (nothing in tests).
-#[derive(Clone, Default)]
-pub struct Repaint(Option<egui::Context>);
+/// Wakes the UI when a job posts a message, so it drains the channel promptly.
+pub trait Wake: Send + Sync + 'static {
+    fn wake(&self);
+}
 
-impl Repaint {
-    pub fn new(ctx: egui::Context) -> Repaint {
-        Repaint(Some(ctx))
-    }
+/// A shared handle on the UI's waker.
+pub type Waker = Arc<dyn Wake>;
 
-    fn request(&self) {
-        if let Some(ctx) = &self.0 {
-            ctx.request_repaint();
-        }
-    }
+/// A waker that does nothing (tests, and UIs that poll on a timer).
+#[cfg_attr(not(test), allow(dead_code))] // used by tests of every UI built on the runner
+pub struct NoWake;
+
+impl Wake for NoWake {
+    fn wake(&self) {}
 }
 
 /// The sending half given to a job.
 pub struct Sender<M> {
     tx: mpsc::Sender<M>,
-    repaint: Repaint,
+    waker: Waker,
     cancel: Arc<AtomicBool>,
 }
 
@@ -45,7 +44,7 @@ impl<M> Sender<M> {
     /// loop can stop.
     pub fn send(&self, msg: M) -> bool {
         let delivered = self.tx.send(msg).is_ok();
-        self.repaint.request();
+        self.waker.wake();
         delivered && !self.cancelled()
     }
 
@@ -93,7 +92,7 @@ pub struct Runner {
     /// Taken on drop to shut down without waiting.
     rt: Option<tokio::runtime::Runtime>,
     handle: tokio::runtime::Handle,
-    repaint: Repaint,
+    waker: Waker,
     /// Cancel flags of every job started, for [`Runner::cancel_all`] at exit.
     flags: std::sync::Mutex<Vec<std::sync::Weak<AtomicBool>>>,
 }
@@ -103,16 +102,16 @@ pub struct Runner {
 pub const EXIT_GRACE: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Runner {
-    pub fn new(repaint: Repaint) -> Result<Runner> {
+    pub fn new(waker: Waker, thread_name: &'static str) -> Result<Runner> {
         let rt = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .enable_all()
-            .thread_name("avlt-gui-worker")
+            .thread_name(thread_name)
             .build()?;
         Ok(Runner {
             handle: rt.handle().clone(),
             rt: Some(rt),
-            repaint,
+            waker,
             flags: std::sync::Mutex::new(Vec::new()),
         })
     }
@@ -126,7 +125,7 @@ impl Runner {
         }
         let sender = Sender {
             tx,
-            repaint: self.repaint.clone(),
+            waker: Arc::clone(&self.waker),
             cancel: Arc::clone(&cancel),
         };
         (sender, rx, cancel)
@@ -379,7 +378,7 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn runner() -> Runner {
-        Runner::new(Repaint::default()).unwrap()
+        Runner::new(Arc::new(NoWake), "test").unwrap()
     }
 
     /// Polls `task` until it leaves Running (or 5 s pass).
@@ -470,6 +469,30 @@ pub(crate) mod tests {
         assert!(t.elapsed() < Duration::from_secs(2), "exit wait is bounded");
         assert!(saw_cancel.load(Ordering::Relaxed), "the job saw the cancel");
         drop(job);
+    }
+
+    #[test]
+    fn wake_is_called_on_send() {
+        struct Counter(Arc<std::sync::atomic::AtomicUsize>);
+        impl Wake for Counter {
+            fn wake(&self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let rt = Runner::new(Arc::new(Counter(Arc::clone(&count))), "test").unwrap();
+        let mut task: Task<u32> = Task::default();
+        task.start(rt.run(|tx| {
+            tx.send(Msg::Progress {
+                done: 1,
+                total: 2,
+                note: String::new(),
+            });
+            Ok(1)
+        }));
+        wait(&mut task);
+        // One send for the progress message and one for the final result.
+        assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 
     #[test]

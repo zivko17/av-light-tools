@@ -8,10 +8,10 @@ use avlt_platform::edid_source::{self, DisplayEntry, DumpOut, ResolvedEdid};
 use avlt_platform::paths::KnownFolder;
 use eframe::egui::{self, RichText, Ui};
 
-use super::task::{Status, Task};
 use super::widgets::{self, to_value};
 use super::{Cx, tabs, theme};
 use crate::cli::env;
+use crate::jobs::{Status, Task};
 
 /// Where an EDID comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,8 +440,8 @@ mod tests {
     use avlt_platform::edid_source::{DisplayDevice, EdidSource};
 
     use super::*;
-    use crate::gui::task::Msg;
-    use crate::gui::task::tests::{runner, wait};
+    use crate::jobs::Msg;
+    use crate::jobs::tests::{runner, wait};
 
     const CTA: &[u8] = include_bytes!("../../../avlt-core/tests/fixtures/edid/synthetic_cta.bin");
 
