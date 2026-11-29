@@ -2,6 +2,7 @@
 
 pub mod home;
 pub mod scan;
+pub mod system;
 
 #[cfg(test)]
 pub(crate) mod sample;

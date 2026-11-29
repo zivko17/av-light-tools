@@ -6,14 +6,16 @@ use std::time::{Duration, Instant};
 use avlt_core::edid::check::check;
 use avlt_core::net::model::{Adapter, AdapterKind, Ipv4Cidr, ScanHost, SpeedSample};
 use avlt_core::sys::model::{
-    AudioDevice, AudioFlow, AudioReport, Display, DisplayMode, ProcessInfo, ServiceStatus,
-    Telemetry, TopSample,
+    AudioDevice, AudioFlow, AudioReport, CpuInfo, Display, DisplayMode, GpuInfo, OsInfo,
+    ProcessInfo, RamInfo, ServiceStatus, SystemInfo, Telemetry, TopSample, UsbDevice, Volume,
 };
+use avlt_core::sys::process::is_protected_process;
 use avlt_platform::edid_source::ResolvedEdid;
 use avlt_platform::ndi::{NdiProcess, NdiService, NdiServices};
 use avlt_platform::net::ScanEvent;
 
 use super::scan::ScanState;
+use super::system::Extras;
 use crate::tui::feeds::{EdidSummary, Feeds, PingTrack, Slot};
 
 fn ip(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
@@ -144,7 +146,7 @@ pub fn feeds() -> Feeds {
     f.telemetry = Slot::Ready(Telemetry {
         time: "21:47:13".into(),
         cpu_pct: 42.0,
-        cpu_per_core: Vec::new(),
+        cpu_per_core: CORES.to_vec(),
         ram_used_bytes: gb * 184 / 10,
         ram_total_bytes: gb * 32,
         ram_pct: 58.0,
@@ -159,24 +161,11 @@ pub fn feeds() -> Feeds {
     for v in wave(150, 3.0, 40.0, 15.0) {
         f.cpu_hist.push(v);
     }
-    let proc = |name: &str, cpu: f64, mb: u64, critical: bool| ProcessInfo {
-        name: name.into(),
-        pid: 1000,
-        memory_bytes: mb * 1_000_000,
-        cpu_pct: cpu,
-        critical,
-    };
     f.top = Slot::Ready(TopSample {
         time: "21:47:13".into(),
         interval_s: 2.0,
         total_memory_bytes: gb * 32,
-        processes: vec![
-            proc("Arena", 23.1, 2100, false),
-            proc("NDI Studio Monitor", 6.4, 410, false),
-            proc("obs64", 5.2, 780, false),
-            proc("MsMpEng", 4.9, 260, true),
-            proc("explorer", 0.4, 120, false),
-        ],
+        processes: processes(),
     });
     let dev = |name: &str, flow, default| AudioDevice {
         name: name.into(),
@@ -213,7 +202,7 @@ pub fn feeds() -> Feeds {
         name: name.into(),
         primary,
         current: Some(m),
-        modes: Vec::new(),
+        modes: modes(),
     };
     f.displays = Slot::Ready(vec![
         display(1, "DELL U2723QE", true, mode(3840, 2160, 60)),
@@ -238,6 +227,146 @@ pub fn feeds() -> Feeds {
         edid(3, "NovaStar MCTRL4K", "NVS", 0x4000, 2021),
     ]);
     f
+}
+
+/// Per-core load of the mockup (16 logical processors).
+pub const CORES: [f64; 16] = [
+    81.0, 34.0, 62.0, 21.0, 92.0, 40.0, 55.0, 12.0, 33.0, 47.0, 71.0, 18.0, 29.0, 38.0, 51.0, 9.0,
+];
+
+/// The mockup's process table: (name, PID, CPU %, MB). Names as the platform reports
+/// them (without `.exe`); `critical` is set as the platform sets it.
+pub const PROCESSES: [(&str, u32, f64, u64); 32] = [
+    ("Arena", 8412, 23.1, 2150),
+    ("obs64", 6120, 5.2, 780),
+    ("StudioMonitor", 9344, 6.4, 410),
+    ("MsMpEng", 4012, 4.9, 260),
+    ("dwm", 1220, 3.8, 190),
+    ("chrome", 10988, 2.9, 1240),
+    ("DVS", 3380, 2.1, 95),
+    ("Avenue", 7720, 1.7, 640),
+    ("ma3onpc", 5502, 1.5, 820),
+    ("Teams", 11004, 1.2, 560),
+    ("explorer", 2210, 0.8, 210),
+    ("StreamDeck", 6402, 0.6, 180),
+    ("svchost", 1104, 0.5, 48),
+    ("OneDrive", 8890, 0.4, 120),
+    ("audiodg", 3990, 0.4, 30),
+    ("ffmpeg", 12002, 0.3, 66),
+    ("csrss", 700, 0.1, 6),
+    ("ShareX", 9081, 0.1, 85),
+    ("NVDisplay.Container", 2604, 0.1, 74),
+    ("Focusrite Control", 7311, 0.1, 140),
+    ("RtkAudUService64", 4470, 0.0, 12),
+    ("SearchHost", 8123, 0.0, 95),
+    ("lsass", 880, 0.0, 22),
+    ("spoolsv", 2900, 0.0, 9),
+    ("winlogon", 760, 0.0, 7),
+    ("RuntimeBroker", 5520, 0.0, 30),
+    ("TextInputHost", 6630, 0.0, 41),
+    ("ctfmon", 6020, 0.0, 15),
+    ("sihost", 5300, 0.0, 26),
+    ("fontdrvhost", 900, 0.0, 4),
+    ("conhost", 9902, 0.0, 6),
+    ("WmiPrvSE", 3120, 0.0, 18),
+];
+
+/// [`PROCESSES`] as `ProcessInfo`.
+pub fn processes() -> Vec<ProcessInfo> {
+    PROCESSES
+        .iter()
+        .map(|&(name, pid, cpu_pct, mb)| ProcessInfo {
+            name: name.into(),
+            pid,
+            memory_bytes: mb * 1_000_000,
+            cpu_pct,
+            critical: is_protected_process(pid, name),
+        })
+        .collect()
+}
+
+/// The modes a display offers in the samples.
+fn modes() -> Vec<DisplayMode> {
+    let mode = |width, height, refresh_hz| DisplayMode {
+        width,
+        height,
+        refresh_hz,
+    };
+    vec![
+        mode(3840, 2160, 60),
+        mode(3840, 2160, 50),
+        mode(3840, 2160, 30),
+        mode(2560, 1440, 60),
+        mode(1920, 1080, 60),
+        mode(1920, 1080, 50),
+    ]
+}
+
+/// What the System screen reads besides the feeds: the mockup's machine, volumes, USB
+/// devices and no battery.
+pub fn system_extras() -> Extras {
+    let gb = 1u64 << 30;
+    let volume = |drive: &str, label: &str, total: u64, free: u64| Volume {
+        drive: drive.into(),
+        label: label.into(),
+        total_bytes: total,
+        free_bytes: free,
+        used_pct: (total - free) as f64 * 100.0 / total as f64,
+    };
+    let volumes = vec![
+        volume("C:", "System", gb * 953, gb * 56),
+        volume("D:", "Media", gb * 3726, gb * 2355),
+        volume("E:", "VENTOY", gb * 58, gb * 48),
+    ];
+    let usb = |class: &str, name: &str| UsbDevice {
+        class: class.into(),
+        name: name.into(),
+        instance_id: String::new(),
+    };
+    Extras {
+        info: Slot::Ready(SystemInfo {
+            hostname: "FOH-RIG-01".into(),
+            manufacturer: "ASUS".into(),
+            model: "ProArt Z790".into(),
+            serial_number: "N/A".into(),
+            bios_version: "1602".into(),
+            os: OsInfo {
+                caption: "Microsoft Windows 11 Pro".into(),
+                version: "10.0.22631".into(),
+                build: "22631".into(),
+                architecture: "64-bit".into(),
+                install_date: Some("2024-02-11 10:02".into()),
+                uptime_s: 3 * 86_400 + 4 * 3600 + 12 * 60,
+            },
+            cpu: CpuInfo {
+                name: "13th Gen Intel(R) Core(TM) i9-13900K".into(),
+                cores: 24,
+                logical_processors: 32,
+                base_mhz: 3000,
+            },
+            ram: RamInfo {
+                total_bytes: gb * 32,
+                modules: Vec::new(),
+            },
+            gpus: vec![GpuInfo {
+                name: "NVIDIA GeForce RTX 4080".into(),
+                vram_bytes: Some(gb * 16),
+                driver_version: "32.0.15.6094".into(),
+                driver_date: Some("2024-08-14".into()),
+            }],
+            volumes: volumes.clone(),
+        }),
+        info_at: None,
+        volumes: Slot::Ready(volumes),
+        usb: Slot::Ready(vec![
+            usb("USB", "USB Root Hub (USB 3.0)"),
+            usb("MEDIA", "Focusrite Scarlett 2i2"),
+            usb("HIDClass", "Stream Deck XL"),
+            usb("Ports", "ENTTEC DMX USB Pro"),
+            usb("DiskDrive", "SanDisk Ultra"),
+        ]),
+        battery: Slot::Ready(None),
+    }
 }
 
 /// Every feed failed with `msg`.

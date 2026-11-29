@@ -23,12 +23,18 @@ const RECENT: usize = 5;
 const GROUP_W: usize = 9;
 const TITLE_W: usize = 25;
 
-/// Something a screen does from the palette. Grows with the screens: `Kill`, `Cleanup`,
-/// `Reports` (Task 11), `ExportEdid` (Task 12).
+/// Something a screen does from the palette. Grows with the screens: `ExportEdid`
+/// (Task 12).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     /// Scan the subnet (opens tab 3).
     Scan,
+    /// Close a process: opens tab 4 with the process table focused.
+    Kill,
+    /// The cleanup: opens tab 4 and analyzes what it would free.
+    Cleanup,
+    /// The system reports (info, USB, disks...) over tab 4.
+    Reports,
 }
 
 /// Where an entry takes the user.

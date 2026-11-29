@@ -16,8 +16,8 @@ pub trait Screen {
     /// The screen's keys and what they do, for the footer and the `?` help.
     fn screen_keys(&self) -> &'static [(&'static str, &'static str)];
 
-    /// One of the screen's text fields has the focus: global keys (`1`–`8`, `q`, `?`)
-    /// then type into it.
+    /// One of the screen's text fields, or a box or dialog it opened, has the focus:
+    /// global keys (`1`–`8`, `q`, `?`) then go to it (`Ctrl+C` still quits).
     fn text_focus(&self) -> bool {
         false
     }

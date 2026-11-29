@@ -25,6 +25,7 @@ use super::palette::{Action, Entry, Palette, Target};
 use super::screen::{Placeholder, Screen};
 use super::screens::home::HomeScreen;
 use super::screens::scan::{ScanScreen, ScanState, start_scan};
+use super::screens::system::SystemScreen;
 use super::theme::{AMBER, BG, BLUE, CYAN, DIM, FG, GREEN, MAGENTA, MIN_SIZE, graph_marker};
 use super::widgets::Confirm;
 use crate::jobs::Runner;
@@ -108,8 +109,6 @@ impl Tab {
 }
 
 /// Something only the main loop can do (I/O, leaving the loop).
-// RelaunchAdmin comes from the dialogs of Tasks 11-12.
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     Quit,
@@ -128,8 +127,6 @@ pub struct Notice {
 
 /// What a screen gets when it handles an event: the runner to start jobs, whether the
 /// process is elevated, and where to put effects and a notice.
-// The screens of Tasks 11-12 read `admin`.
-#[allow(dead_code)]
 pub struct Cx<'a> {
     pub runner: &'a Runner,
     pub admin: bool,
@@ -155,6 +152,7 @@ pub struct App {
     scan_state: ScanState,
     home: HomeScreen,
     scan: ScanScreen,
+    system: SystemScreen,
     /// The last draw was below [`MIN_SIZE`]: only the size warning is visible.
     too_small: bool,
     notice: Option<(Notice, Instant)>,
@@ -192,6 +190,7 @@ impl App {
             scan_state,
             home: HomeScreen::default(),
             scan: ScanScreen::default(),
+            system: SystemScreen::default(),
             too_small: false,
             notice: None,
             tab_areas: Vec::new(),
@@ -214,14 +213,13 @@ impl App {
         self.help = false;
     }
 
-    /// The screen of `tab`; tabs without one yet (Tasks 11-12) are placeholders.
+    /// The screen of `tab`; tabs without one yet (Task 12) are placeholders.
     fn screen_of(&self, tab: Tab) -> &dyn Screen {
         match tab {
             Tab::Home => &self.home,
             Tab::Scan => &self.scan,
-            Tab::Network | Tab::System | Tab::Audio | Tab::Video | Tab::Edid | Tab::Tools => {
-                &Placeholder
-            }
+            Tab::System => &self.system,
+            Tab::Network | Tab::Audio | Tab::Video | Tab::Edid | Tab::Tools => &Placeholder,
         }
     }
 
@@ -241,6 +239,12 @@ impl App {
     #[cfg(test)]
     pub(crate) fn scan_state_mut(&mut self) -> &mut ScanState {
         &mut self.scan_state
+    }
+
+    /// The System screen.
+    #[cfg(test)]
+    pub(crate) fn system_mut(&mut self) -> &mut SystemScreen {
+        &mut self.system
     }
 
     /// The Scan screen.
@@ -307,6 +311,9 @@ impl App {
         self.scan_state.follow_adapter(&self.feeds.adapter);
         self.scan_state.poll();
         self.scan.poll(&mut self.scan_state);
+        if let Some(n) = self.system.poll() {
+            self.notice = Some((n, Instant::now()));
+        }
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k, &mut fx),
             Event::Mouse(m) => self.on_mouse(m, &mut fx),
@@ -315,6 +322,9 @@ impl App {
                 if self.tab == Tab::Scan {
                     self.scan
                         .on_tick(Instant::now(), &mut self.scan_state, &self.runner);
+                }
+                if self.tab == Tab::System {
+                    self.system.on_tick(Instant::now(), &self.runner);
                 }
                 if self.current_notice().is_none() {
                     self.notice = None;
@@ -374,7 +384,10 @@ impl App {
             KeyCode::Char(':') => self.open_palette(),
             KeyCode::Char('?') => self.help = true,
             KeyCode::Char('q') => self.request_quit(fx),
-            KeyCode::Char('r') => self.feeds.refresh_all(&self.runner),
+            KeyCode::Char('r') => {
+                self.feeds.refresh_all(&self.runner);
+                self.system.refresh();
+            }
             _ => self.screen_key(k, fx),
         }
     }
@@ -391,6 +404,7 @@ impl App {
         match self.tab {
             Tab::Home => goto = self.home.handle(k, &mut self.scan_state, &mut cx),
             Tab::Scan => self.scan.handle(k, &mut self.scan_state, &mut cx),
+            Tab::System => self.system.handle(k, &self.feeds, &mut cx),
             _ => {}
         }
         let Cx {
@@ -470,6 +484,20 @@ impl App {
                 } = cx;
                 self.finish(effects, notice, fx);
             }
+            Target::Action(Action::Kill) => {
+                self.set_tab(Tab::System);
+                self.system.focus_table();
+            }
+            Target::Action(Action::Cleanup) => {
+                self.set_tab(Tab::System);
+                self.system.focus_table();
+                self.system.open_cleanup(&self.runner);
+            }
+            Target::Action(Action::Reports) => {
+                self.set_tab(Tab::System);
+                self.system.focus_table();
+                self.system.open_reports();
+            }
         }
     }
 
@@ -497,6 +525,19 @@ impl App {
         match self.tab {
             Tab::Home => self.home.on_mouse(m),
             Tab::Scan => self.scan.on_mouse(m, &mut self.scan_state),
+            Tab::System => {
+                let mut cx = Cx {
+                    runner: &self.runner,
+                    admin: self.admin,
+                    effects: Vec::new(),
+                    notice: None,
+                };
+                self.system.on_mouse(m, &self.feeds, &mut cx);
+                let Cx {
+                    effects, notice, ..
+                } = cx;
+                self.finish(effects, notice, fx);
+            }
             _ => {}
         }
     }
@@ -527,6 +568,7 @@ impl App {
                 self.scan
                     .render(f, body, &mut self.scan_state, &self.feeds, self.marker);
             }
+            Tab::System => self.system.render(f, body, &self.feeds, self.marker),
             _ => chrome::render_placeholder(f, body, self.tab),
         }
         let keys = self.screen().screen_keys();
@@ -692,6 +734,81 @@ mod tests {
         a.handle(code(KeyCode::Esc));
         a.handle(ctrl_p());
         println!("{}", draw(&mut a, 100, 30));
+        a.handle(code(KeyCode::Esc));
+        // System: the mockup's view, then the close dialog on chrome (row 5).
+        a.system_mut().extras = crate::tui::screens::sample::system_extras();
+        a.handle(key('4'));
+        println!("{}", draw(&mut a, 170, 48));
+        println!("{}", draw(&mut a, 100, 30));
+        for _ in 0..5 {
+            a.handle(code(KeyCode::Down));
+        }
+        draw(&mut a, 170, 48);
+        a.handle(key('k'));
+        println!("{}", draw(&mut a, 170, 48));
+        a.handle(code(KeyCode::Esc));
+        a.handle(key('m'));
+        a.handle(code(KeyCode::Enter));
+        println!("{}", draw(&mut a, 100, 30));
+    }
+
+    #[test]
+    fn system_tab_renders_and_lists_keys() {
+        let mut a = app();
+        a.handle(key('4'));
+        assert_eq!(a.tab(), Tab::System);
+        let s = draw(&mut a, 170, 48);
+        for want in ["PROCESSES", "MEMORY & GPU", "DISKS & USB"] {
+            assert!(s.contains(want), "missing {want}\n{s}");
+        }
+        let last = s.lines().last().unwrap();
+        assert!(
+            last.contains(" k ") && last.contains("close process"),
+            "{last}"
+        );
+        assert!(!s.contains("Coming soon"), "{s}");
+    }
+
+    #[test]
+    fn system_overlay_takes_the_keys() {
+        let mut a = app();
+        a.handle(key('4'));
+        a.handle(key('i'));
+        assert!(a.text_focus());
+        assert!(draw(&mut a, 170, 48).contains("REPORTS"));
+        // `1` and `q` stay in the overlay.
+        assert!(a.handle(key('1')).is_empty());
+        assert!(a.handle(key('q')).is_empty());
+        assert_eq!(a.tab(), Tab::System);
+        a.handle(code(KeyCode::Esc));
+        assert!(!a.text_focus());
+        a.handle(key('1'));
+        assert_eq!(a.tab(), Tab::Home);
+    }
+
+    #[test]
+    fn palette_system_actions() {
+        let mut a = app();
+        a.handle(ctrl_p());
+        typed(&mut a, "system reports");
+        assert_eq!(
+            a.palette.selected().map(|e| e.target),
+            Some(Target::Action(Action::Reports))
+        );
+        a.handle(code(KeyCode::Enter));
+        assert_eq!(a.tab(), Tab::System);
+        assert!(draw(&mut a, 170, 48).contains("REPORTS"));
+        // "Close process": the table, with the overlay closed.
+        a.handle(ctrl_p());
+        typed(&mut a, "close process");
+        assert_eq!(
+            a.palette.selected().map(|e| e.target),
+            Some(Target::Action(Action::Kill))
+        );
+        a.handle(code(KeyCode::Enter));
+        assert_eq!(a.tab(), Tab::System);
+        assert!(!a.text_focus());
+        assert!(!draw(&mut a, 170, 48).contains("REPORTS"));
     }
 
     #[test]
@@ -1084,7 +1201,7 @@ mod tests {
     #[test]
     fn placeholders_have_no_keys() {
         let mut a = app();
-        a.handle(key('4'));
+        a.handle(key('2'));
         assert!(a.screen().screen_keys().is_empty());
         a.handle(key('?'));
         let s = draw(&mut a, 170, 48);
