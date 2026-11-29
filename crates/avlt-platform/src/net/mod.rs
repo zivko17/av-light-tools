@@ -115,6 +115,8 @@ pub async fn scan(
 
 /// [`scan`] that reports every step as it happens: a `Progress` per finished ping, an
 /// `Alive` per answer, then a `Resolved` per host as its reverse DNS lookup ends.
+/// Exactly one `Resolved` is sent per alive host, including on DNS timeout or failure
+/// (then without a name), and the result holds one entry per alive host in address order.
 pub async fn scan_stream(
     network: Ipv4Addr,
     prefix: u8,
@@ -150,33 +152,46 @@ pub async fn scan_stream(
         .collect();
 
     let rtts: HashMap<Ipv4Addr, Duration> = alive.iter().copied().collect();
-    let mut names = tokio::task::JoinSet::new();
-    for &(ip, _) in &alive {
-        names.spawn(async move { (ip, hostname(ip, HOSTNAME_TIMEOUT).await) });
-    }
-    let mut resolved: HashMap<Ipv4Addr, ScanHost> = HashMap::new();
-    while let Some(Ok((ip, name))) = names.join_next().await {
-        let this_pc = own.contains_key(&ip);
+    let make_host = |ip: Ipv4Addr, name: Option<String>| {
         let mac = table
             .get(&ip)
             .cloned()
             .or_else(|| own.get(&ip).cloned().flatten());
-        let host = ScanHost {
+        ScanHost {
             ip,
             vendor: mac.as_deref().and_then(oui_vendor).map(str::to_string),
             mac,
             hostname: name,
             latency_ms: rtts.get(&ip).copied().map_or(0, millis),
-            this_pc,
-        };
-        on_event(ScanEvent::Resolved(host.clone()));
-        resolved.insert(ip, host);
+            this_pc: own.contains_key(&ip),
+        }
+    };
+    let mut names = tokio::task::JoinSet::new();
+    for &(ip, _) in &alive {
+        names.spawn(async move { (ip, hostname(ip, HOSTNAME_TIMEOUT).await) });
+    }
+    let mut resolved: HashMap<Ipv4Addr, ScanHost> = HashMap::new();
+    while let Some(joined) = names.join_next().await {
+        // A failed lookup task is skipped here; its host is added without a name below.
+        if let Ok((ip, name)) = joined {
+            let host = make_host(ip, name);
+            on_event(ScanEvent::Resolved(host.clone()));
+            resolved.insert(ip, host);
+        }
     }
 
-    let hosts = alive
-        .into_iter()
-        .filter_map(|(ip, _)| resolved.remove(&ip))
-        .collect();
+    let mut hosts = Vec::with_capacity(alive.len());
+    for &(ip, _) in &alive {
+        let host = match resolved.remove(&ip) {
+            Some(host) => host,
+            None => {
+                let host = make_host(ip, None);
+                on_event(ScanEvent::Resolved(host.clone()));
+                host
+            }
+        };
+        hosts.push(host);
+    }
     Ok(ScanResult {
         network: format!("{network}/{prefix}"),
         scanned: targets.len(),
