@@ -26,7 +26,7 @@
 //! [`NetworkScreen::stop_hidden`].
 
 mod connections;
-mod edit;
+pub(crate) mod edit;
 mod info;
 mod ipconfig;
 mod ping;

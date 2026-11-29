@@ -380,6 +380,9 @@ impl App {
         if let Some(n) = self.edid.poll() {
             self.notice = Some((n, Instant::now()));
         }
+        if let Some(n) = self.tools.poll(&self.runner) {
+            self.notice = Some((n, Instant::now()));
+        }
         self.edid.follow(&self.feeds);
         match ev {
             Event::Key(k) if k.kind != KeyEventKind::Release => self.on_key(k, &mut fx),

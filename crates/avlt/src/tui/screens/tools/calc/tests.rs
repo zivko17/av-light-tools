@@ -427,7 +427,7 @@ fn palette_opens_calculator() {
         s.contains("IPv4 subnet") && s.contains("192.168.1.254"),
         "{s}"
     );
-    // Another calculator, and a media command (its placeholder for now).
+    // Another calculator, and a media command.
     let p = &a.palette;
     let target = |title: &str| p.base.iter().find(|e| e.title == title).map(|e| e.target);
     assert_eq!(
@@ -447,9 +447,9 @@ fn palette_opens_calculator() {
     }
     a.handle(Event::Key(key(KeyCode::Enter)));
     assert_eq!(a.tools().tool(), Tool::Media);
-    assert!(!a.text_focus());
+    assert_eq!(a.tools().focus(), ToolsFocus::Form, "ready to type");
     let s = draw(&mut a, 170, 48);
-    assert!(s.contains("avlt media --help"), "{s}");
+    assert!(s.contains("MEDIA") && s.contains("QUEUE"), "{s}");
 }
 
 #[test]
@@ -563,6 +563,8 @@ fn renders_each_calc() {
             if let Tool::Calc(k) = tool {
                 assert!(s.contains(k.title()), "{w}×{h} {k:?}\n{s}");
                 assert!(s.contains("RESULT"), "{w}×{h} {k:?}\n{s}");
+            } else if tool == Tool::Media {
+                assert!(s.contains("QUEUE"), "{w}×{h} {tool:?}\n{s}");
             } else {
                 assert!(s.contains("Coming soon"), "{w}×{h} {tool:?}\n{s}");
             }

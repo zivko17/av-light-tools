@@ -2,15 +2,17 @@
 //! and Utilities, and the chosen tool beside it.
 //!
 //! A calculator is a form (left) and its result (right; below the form under
-//! [`FULL_COLS`]), recalculated on every change ([`calc`]). The Media, NDI and
-//! Utilities tools come in the next tasks; until then they say where to go meanwhile.
+//! [`FULL_COLS`]), recalculated on every change ([`calc`]). Media is a form, a job queue
+//! and the result ([`media`]). The NDI and Utilities tools come in the next tasks; until
+//! then they say where to go meanwhile.
 //!
-//! Focus: the list, or the calculator's form. `Enter` (or `→`/`Tab`) on the list edits
-//! the form; `Esc` goes back. While the form has the focus it takes every key but `Esc`
-//! (global keys type into its fields), and `PgUp`/`PgDn` still scroll the result.
-//! Nothing here runs a job.
+//! Focus: the list, the tool's form, or (Media) its queue. `Enter` (or `→`/`Tab`) on the
+//! list edits the form, and for Media `Tab` focuses the queue; `Esc` goes back. While
+//! the form has the focus it takes every key but `Esc` (global keys type into its
+//! fields), and `PgUp`/`PgDn` still scroll the result. Only Media runs jobs.
 
 pub mod calc;
+pub mod media;
 
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
@@ -20,7 +22,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
 use self::calc::{CalcKind, CalcPane};
+use self::media::{MediaClick, MediaPane};
 use super::{dim_line, focused, s};
+use crate::jobs::Runner;
 use crate::tui::app::{Cx, Effect, Notice};
 use crate::tui::screen::Screen;
 use crate::tui::theme::{CYAN, DIM, FG, FULL_COLS, MAGENTA, SEL};
@@ -123,8 +127,10 @@ impl Tool {
 pub enum ToolsFocus {
     #[default]
     List,
-    /// The calculator's form.
+    /// The calculator's (or Media's) form.
     Form,
+    /// Media's job queue.
+    Queue,
 }
 
 /// The Tools tab's state: the side list and a calculator per kind (each keeps its
@@ -134,6 +140,7 @@ pub struct ToolsScreen {
     sel: usize,
     focus: ToolsFocus,
     calcs: Vec<CalcPane>,
+    media: MediaPane,
     /// The first line of the side list shown.
     list_offset: usize,
     /// Where the side list was drawn, and the tool of each visible row.
@@ -149,6 +156,7 @@ impl Default for ToolsScreen {
             sel: 0,
             focus: ToolsFocus::List,
             calcs: CalcKind::ALL.into_iter().map(CalcPane::new).collect(),
+            media: MediaPane::default(),
             list_offset: 0,
             list_area: Rect::default(),
             list_rows: Vec::new(),
@@ -171,19 +179,46 @@ const FORM_KEYS: &[(&str, &str)] = &[
     ("PgUp/PgDn", "scroll"),
 ];
 const PLACEHOLDER_KEYS: &[(&str, &str)] = &[("↑↓", "tool")];
+const MEDIA_LIST_KEYS: &[(&str, &str)] = &[("↑↓", "tool"), ("Enter", "edit"), ("Tab", "queue")];
+const MEDIA_FORM_KEYS: &[(&str, &str)] = &[
+    ("Enter", "run"),
+    ("Esc", "list"),
+    ("Tab ↑↓", "field"),
+    ("←→", "choice"),
+    ("PgUp/PgDn", "scroll"),
+];
+const MEDIA_QUEUE_KEYS: &[(&str, &str)] = &[
+    ("↑↓", "job"),
+    ("x", "cancel"),
+    ("Enter", "form"),
+    ("Esc", "list"),
+    ("PgUp/PgDn", "scroll"),
+];
 
 impl Screen for ToolsScreen {
     fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
         match (self.focus, self.tool()) {
             (ToolsFocus::Form, Tool::Calc(_)) => FORM_KEYS,
             (_, Tool::Calc(_)) => LIST_KEYS,
+            (ToolsFocus::Form, Tool::Media) => MEDIA_FORM_KEYS,
+            (ToolsFocus::Queue, Tool::Media) => MEDIA_QUEUE_KEYS,
+            (_, Tool::Media) => MEDIA_LIST_KEYS,
             _ => PLACEHOLDER_KEYS,
         }
     }
 
     /// The form takes every key while it has the focus.
     fn text_focus(&self) -> bool {
-        self.focus == ToolsFocus::Form && self.calc().is_some_and(|c| c.form.text_focus())
+        self.focus == ToolsFocus::Form
+            && match self.tool() {
+                Tool::Media => self.media.form().text_focus(),
+                _ => self.calc().is_some_and(|c| c.form.text_focus()),
+            }
+    }
+
+    /// Media jobs wait or run.
+    fn busy(&self) -> bool {
+        self.media.busy()
     }
 }
 
@@ -213,6 +248,22 @@ impl ToolsScreen {
         }
     }
 
+    /// The Media tool.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn media(&self) -> &MediaPane {
+        &self.media
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn media_mut(&mut self) -> &mut MediaPane {
+        &mut self.media
+    }
+
+    /// Brings Media's jobs in (and starts the next one); the notice of one that ended.
+    pub fn poll(&mut self, runner: &Runner) -> Option<Notice> {
+        self.media.poll(runner)
+    }
+
     /// The calculator of `kind` (tests).
     #[cfg(test)]
     pub(crate) fn calc_of(&mut self, kind: CalcKind) -> &mut CalcPane {
@@ -220,12 +271,12 @@ impl ToolsScreen {
         &mut self.calcs[i]
     }
 
-    /// Shows `tool` (the palette, other screens). A calculator opens with its form
-    /// focused, ready to type; the others with the list focused.
+    /// Shows `tool` (the palette, other screens). A calculator and Media open with
+    /// their form focused, ready to type; the others with the list focused.
     pub fn open(&mut self, tool: Tool) {
         self.sel = Tool::ALL.iter().position(|&t| t == tool).unwrap_or(0);
         self.focus = match tool {
-            Tool::Calc(_) => ToolsFocus::Form,
+            Tool::Calc(_) | Tool::Media => ToolsFocus::Form,
             _ => ToolsFocus::List,
         };
     }
@@ -237,6 +288,9 @@ impl ToolsScreen {
     }
 
     pub fn handle(&mut self, key: KeyEvent, cx: &mut Cx) {
+        if self.tool() == Tool::Media && self.focus != ToolsFocus::List {
+            return self.media_key(key, cx);
+        }
         if self.focus == ToolsFocus::Form {
             if let Some(c) = self.calc_mut() {
                 if c.form_key(key) != FormOutcome::Ignored {
@@ -262,12 +316,41 @@ impl ToolsScreen {
             KeyCode::Enter | KeyCode::Right | KeyCode::Tab if is_calc => {
                 self.focus = ToolsFocus::Form;
             }
+            KeyCode::Enter | KeyCode::Right if self.tool() == Tool::Media => {
+                self.focus = ToolsFocus::Form;
+            }
+            KeyCode::Tab if self.tool() == Tool::Media => self.focus = ToolsFocus::Queue,
             KeyCode::PageUp | KeyCode::PageDown => {
                 if let Some(c) = self.calc_mut() {
                     c.scroll_key(key);
                 }
             }
             KeyCode::Char('c') => self.copy(cx),
+            _ => {}
+        }
+    }
+
+    /// A key for Media's form or queue.
+    fn media_key(&mut self, key: KeyEvent, cx: &mut Cx) {
+        if self.focus == ToolsFocus::Form {
+            if self.media.form_key(key, cx) != FormOutcome::Ignored {
+                return;
+            }
+            match key.code {
+                KeyCode::Esc => self.focus = ToolsFocus::List,
+                KeyCode::PageUp | KeyCode::PageDown => {
+                    self.media.scroll_key(key);
+                }
+                _ => {}
+            }
+            return;
+        }
+        if self.media.queue_key(key, cx) {
+            return;
+        }
+        match key.code {
+            KeyCode::Esc | KeyCode::Left => self.focus = ToolsFocus::List,
+            KeyCode::Enter | KeyCode::Tab | KeyCode::Char('e') => self.focus = ToolsFocus::Form,
             _ => {}
         }
     }
@@ -309,6 +392,14 @@ impl ToolsScreen {
         if !self.body_area.contains(at) {
             return;
         }
+        if self.tool() == Tool::Media {
+            match self.media.on_mouse(m) {
+                Some(MediaClick::Form) => self.focus = ToolsFocus::Form,
+                Some(MediaClick::Queue) => self.focus = ToolsFocus::Queue,
+                None => {}
+            }
+            return;
+        }
         let click = m.kind == MouseEventKind::Down(MouseButton::Left);
         if let Some(c) = self.calc_mut()
             && c.on_mouse(m)
@@ -329,6 +420,10 @@ impl ToolsScreen {
         self.body_area = body;
         let form_focus = self.focus == ToolsFocus::Form;
         let tool = self.tool();
+        if tool == Tool::Media {
+            let queue_focus = self.focus == ToolsFocus::Queue;
+            return self.media.render(f, body, form_focus, queue_focus, !wide);
+        }
         match self.calc_mut() {
             Some(c) => c.render(f, body, form_focus, !wide),
             None => render_placeholder(f, body, tool),

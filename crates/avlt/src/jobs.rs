@@ -80,6 +80,19 @@ impl<M> Job<M> {
     pub fn drain(&self) -> Vec<M> {
         self.rx.try_iter().collect()
     }
+
+    /// Every message posted since the last call, and `true` once the job has ended (its
+    /// sender is gone: it returned, or panicked before posting its result).
+    pub fn drain_ended(&self) -> (Vec<M>, bool) {
+        let mut msgs = Vec::new();
+        loop {
+            match self.rx.try_recv() {
+                Ok(m) => msgs.push(m),
+                Err(mpsc::TryRecvError::Empty) => return (msgs, false),
+                Err(mpsc::TryRecvError::Disconnected) => return (msgs, true),
+            }
+        }
+    }
 }
 
 impl<M> Drop for Job<M> {
