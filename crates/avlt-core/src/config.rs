@@ -26,6 +26,26 @@ pub struct Config {
     pub output_dir: Option<PathBuf>,
     /// Named IP profiles for `net setip <name>`.
     pub ip_profiles: BTreeMap<String, IpProfile>,
+    /// Settings of the terminal UI (`[tui]`).
+    pub tui: TuiConfig,
+}
+
+/// Settings of the terminal UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TuiConfig {
+    /// Latency targets shown on Home (default: gateway + 1.1.1.1).
+    pub watch: Vec<String>,
+    /// Graph style override (default: braille in Windows Terminal, block elsewhere).
+    pub graphs: Option<GraphStyle>,
+}
+
+/// How the TUI draws its graphs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphStyle {
+    Braille,
+    Block,
 }
 
 /// A static IPv4 profile.
@@ -45,6 +65,7 @@ impl Default for Config {
             weather_city: None,
             output_dir: None,
             ip_profiles: default_ip_profiles(),
+            tui: TuiConfig::default(),
         }
     }
 }
@@ -175,6 +196,28 @@ gateway = "10.0.0.1"
         let err = Config::load(dir.path()).unwrap_err();
         assert_eq!(err.exit_code(), 2);
         assert!(err.to_string().contains("avlt.toml"), "{err}");
+    }
+
+    #[test]
+    fn tui_section_parses() {
+        let cfg: Config =
+            toml::from_str("[tui]\nwatch = [\"192.168.1.20\", \"resolume\"]\ngraphs = \"block\"\n")
+                .unwrap();
+        assert_eq!(cfg.tui.watch, ["192.168.1.20", "resolume"]);
+        assert_eq!(cfg.tui.graphs, Some(GraphStyle::Block));
+    }
+
+    #[test]
+    fn tui_section_is_optional() {
+        let cfg: Config = toml::from_str("weather_city = \"Ibiza\"\n").unwrap();
+        assert_eq!(cfg.tui, TuiConfig::default());
+        assert!(cfg.tui.watch.is_empty());
+        assert_eq!(cfg.tui.graphs, None);
+    }
+
+    #[test]
+    fn tui_rejects_unknown_key() {
+        assert!(toml::from_str::<Config>("[tui]\ncolour = 1\n").is_err());
     }
 
     #[test]

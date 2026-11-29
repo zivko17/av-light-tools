@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::net::model::TrafficSample;
+use crate::sys::format::Level;
 
 /// Throughput of `bytes_per_sec`, in bits, as NetTools.ps1 `Format-Bps` (8-wide number).
 pub fn format_bps(bytes_per_sec: f64) -> String {
@@ -191,8 +192,28 @@ pub fn parse_speedtest(text: &str) -> crate::Result<serde_json::Value> {
         .map_err(|e| crate::Error::Other(format!("speedtest returned invalid JSON: {e}")))
 }
 
+/// Latency traffic light: above 1.5 ms yellow, above 30 ms red.
+pub fn latency_level(ms: f64) -> Level {
+    if ms > 30.0 {
+        Level::Bad
+    } else if ms > 1.5 {
+        Level::Warn
+    } else {
+        Level::Good
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn latency_level_thresholds() {
+        assert_eq!(latency_level(0.6), Level::Good);
+        assert_eq!(latency_level(1.5), Level::Good);
+        assert_eq!(latency_level(1.6), Level::Warn);
+        assert_eq!(latency_level(30.0), Level::Warn);
+        assert_eq!(latency_level(30.1), Level::Bad);
+    }
 
     #[test]
     fn speedtest_json_is_the_last_line() {
