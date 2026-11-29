@@ -8,7 +8,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
 
-use ratatui::crossterm::event::{self as ct, KeyEvent, KeyEventKind, MouseEvent};
+use ratatui::crossterm::event::{self as ct, KeyEvent, KeyEventKind, MouseEvent, MouseEventKind};
 
 use crate::jobs::Wake;
 
@@ -37,12 +37,16 @@ impl Wake for ChannelWake {
     }
 }
 
-/// Converts a terminal event; `None` for what the app ignores (key releases, which
-/// Windows reports, focus and paste).
+/// Converts a terminal event; `None` for what the app ignores: key releases (Windows
+/// reports them), pointer motion and drags (the mouse capture reports every move, and
+/// each event would cost an update and a redraw), focus and paste.
 pub fn from_terminal(ev: ct::Event) -> Option<Event> {
     match ev {
         ct::Event::Key(k) if k.kind != KeyEventKind::Release => Some(Event::Key(k)),
-        ct::Event::Mouse(m) => Some(Event::Mouse(m)),
+        ct::Event::Mouse(m) => match m.kind {
+            MouseEventKind::Moved | MouseEventKind::Drag(_) => None,
+            _ => Some(Event::Mouse(m)),
+        },
         ct::Event::Resize(w, h) => Some(Event::Resize(w, h)),
         _ => None,
     }
@@ -96,7 +100,7 @@ pub fn spawn_ticker(tx: Sender<Event>) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui::crossterm::event::{KeyCode, KeyEventState, KeyModifiers};
+    use ratatui::crossterm::event::{KeyCode, KeyEventState, KeyModifiers, MouseButton};
 
     #[test]
     fn key_releases_are_dropped() {
@@ -105,6 +109,32 @@ mod tests {
         k.kind = KeyEventKind::Release;
         k.state = KeyEventState::NONE;
         assert_eq!(from_terminal(ct::Event::Key(k)), None);
+    }
+
+    #[test]
+    fn pointer_motion_is_dropped() {
+        let at = |kind| MouseEvent {
+            kind,
+            column: 10,
+            row: 5,
+            modifiers: KeyModifiers::NONE,
+        };
+        for kind in [
+            MouseEventKind::Moved,
+            MouseEventKind::Drag(MouseButton::Left),
+            MouseEventKind::Drag(MouseButton::Right),
+        ] {
+            assert_eq!(from_terminal(ct::Event::Mouse(at(kind))), None, "{kind:?}");
+        }
+        for kind in [
+            MouseEventKind::Down(MouseButton::Left),
+            MouseEventKind::Up(MouseButton::Left),
+            MouseEventKind::ScrollDown,
+            MouseEventKind::ScrollUp,
+        ] {
+            let m = at(kind);
+            assert_eq!(from_terminal(ct::Event::Mouse(m)), Some(Event::Mouse(m)));
+        }
     }
 
     #[test]
