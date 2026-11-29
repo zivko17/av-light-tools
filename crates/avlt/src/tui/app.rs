@@ -596,7 +596,19 @@ impl App {
         // The active screen; the placeholders have nothing to click.
         match self.tab {
             Tab::Home => self.home.on_mouse(m),
-            Tab::Network => self.network.on_mouse(m, &self.feeds),
+            Tab::Network => {
+                let mut cx = Cx {
+                    runner: &self.runner,
+                    admin: self.admin,
+                    effects: Vec::new(),
+                    notice: None,
+                };
+                self.network.on_mouse(m, &self.feeds, &mut cx);
+                let Cx {
+                    effects, notice, ..
+                } = cx;
+                self.finish(effects, notice, fx);
+            }
             Tab::Scan => self.scan.on_mouse(m, &mut self.scan_state),
             Tab::System => {
                 let mut cx = Cx {
@@ -846,12 +858,7 @@ mod tests {
         let sample_feeds = crate::tui::screens::sample::feeds();
         a.network_mut().fill_sample(&sample_feeds);
         a.handle(key('2'));
-        for pane in [
-            NetPane::Info,
-            NetPane::Traffic,
-            NetPane::Ping,
-            NetPane::Connections,
-        ] {
+        for pane in NetPane::ALL {
             a.network_mut().open(pane);
             println!("{}", draw(&mut a, 170, 48));
             println!("{}", draw(&mut a, 100, 30));
@@ -860,8 +867,14 @@ mod tests {
         a.handle(key('a'));
         println!("{}", draw(&mut a, 100, 30));
         a.handle(code(KeyCode::Esc));
-        a.network_mut().open(NetPane::Ports);
+        // IP config: the field edited, then the relaunch dialog (not elevated).
+        a.network_mut().open(NetPane::IpConfig);
+        a.handle(key('e'));
+        a.handle(code(KeyCode::Right));
         println!("{}", draw(&mut a, 100, 30));
+        a.handle(code(KeyCode::Enter));
+        println!("{}", draw(&mut a, 170, 48));
+        a.handle(code(KeyCode::Esc));
     }
 
     /// One `<span>` per cell, in a dark window frame (the mockup exporter's approach).

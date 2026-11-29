@@ -8,19 +8,32 @@
 //! - Traffic reuses the shared feed for the default adapter and runs a meter of its own
 //!   for any other, only while the pane shows that adapter;
 //! - Ping rounds run once per second while the Ping pane is visible and not paused;
-//! - Connections are read when the pane first shows and after `r`.
+//! - Connections are read when the pane first shows and after `r`;
+//! - Ports, Who is on and Speed test run on `Enter` (`s`: the port scan); a speed test
+//!   keeps running on other panes and tabs and counts as busy;
+//! - IP config reads `avlt.toml` when it first shows and after `r`; its changes (set IP,
+//!   restart the adapter) are confirmed first and count as busy. See [`ipconfig`] for
+//!   the safety rules.
 //!
-//! Adding a pane (Ports, Who is on, Speed test, IP config): a module with its state as a
-//! field here, and an arm in [`NetworkScreen::pane_key`], [`NetworkScreen::pane_text_focus`],
+//! The panes with a form (Ports, Who is on, IP config) take keys only while it is edited
+//! (`e`, see [`edit`]); then, and while IP config's dialog is open, they take every key,
+//! before the sub-tabs.
+//!
+//! Adding a pane: a module with its state as a field here, and an arm in
+//! [`NetworkScreen::pane_key`], [`NetworkScreen::pane_text_focus`],
 //! [`NetworkScreen::render_pane`] and [`Screen::screen_keys`]; jobs start in
 //! [`NetworkScreen::on_tick`], are drained in [`NetworkScreen::poll`] and stop in
-//! [`NetworkScreen::stop_hidden`]. A pane with a [`crate::tui::widgets::Form`] reports
-//! `editing && form.text_focus()` and takes keys before the sub-tabs.
+//! [`NetworkScreen::stop_hidden`].
 
 mod connections;
+mod edit;
 mod info;
+mod ipconfig;
 mod ping;
+mod ports;
+mod speedtest;
 mod traffic;
+mod whois;
 
 use std::time::{Duration, Instant};
 
@@ -100,17 +113,6 @@ impl NetPane {
     fn uses_adapter(self) -> bool {
         matches!(self, NetPane::Info | NetPane::Traffic | NetPane::IpConfig)
     }
-
-    /// What covers a pane that is not built yet.
-    fn cli_hint(self) -> &'static str {
-        match self {
-            NetPane::Ports => "avlt net portcheck <host> <port> · avlt net portscan <host>",
-            NetPane::WhoIsOn => "avlt net whoison <ip>",
-            NetPane::Speedtest => "avlt net speedtest",
-            NetPane::IpConfig => "avlt net setip · avlt net flushdns · avlt net reset-nic",
-            _ => "avlt net --help",
-        }
-    }
 }
 
 /// The Network tab's state and jobs.
@@ -130,6 +132,10 @@ pub struct NetworkScreen {
     traffic: traffic::TrafficPane,
     ping: ping::PingPane,
     conns: connections::ConnPane,
+    ports: ports::PortsPane,
+    whois: whois::WhoisPane,
+    speed: speedtest::SpeedPane,
+    ipconf: ipconfig::IpConfigPane,
 }
 
 impl Default for NetworkScreen {
@@ -146,6 +152,10 @@ impl Default for NetworkScreen {
             traffic: traffic::TrafficPane::default(),
             ping: ping::PingPane::default(),
             conns: connections::ConnPane::default(),
+            ports: ports::PortsPane::default(),
+            whois: whois::WhoisPane::default(),
+            speed: speedtest::SpeedPane::default(),
+            ipconf: ipconfig::IpConfigPane::default(),
         }
     }
 }
@@ -165,7 +175,34 @@ const CONN_KEYS: &[(&str, &str)] = &[
     ("o", "sort"),
     ("/", "filter"),
 ];
-const OTHER_KEYS: &[(&str, &str)] = &[("←→", "pane"), ("↑↓", "adapter")];
+const PORTS_KEYS: &[(&str, &str)] = &[
+    ("←→", "pane"),
+    ("e", "edit"),
+    ("Enter", "check port"),
+    ("s", "scan common ports"),
+];
+const WHOIS_KEYS: &[(&str, &str)] = &[("←→", "pane"), ("e", "edit"), ("Enter", "identify")];
+const SPEED_KEYS: &[(&str, &str)] = &[("←→", "pane"), ("Enter", "run"), ("Esc", "stop")];
+/// The keys that change the network first: the footer cuts what does not fit.
+const IP_KEYS: &[(&str, &str)] = &[
+    ("Enter", "apply"),
+    ("e", "edit"),
+    ("R", "restart adapter"),
+    ("F", "flush DNS"),
+    ("a", "use adapter"),
+    ("←→", "pane"),
+    ("↑↓", "adapter"),
+];
+/// While a form is edited.
+const EDIT_KEYS: &[(&str, &str)] = &[("Tab", "next field"), ("Enter", "run"), ("Esc", "done")];
+/// While IP config's target field is edited.
+const TARGET_KEYS: &[(&str, &str)] = &[
+    ("←→", "dhcp / profiles"),
+    ("Tab", "next field"),
+    ("Enter", "apply"),
+    ("Esc", "done"),
+];
+const DIALOG_KEYS: &[(&str, &str)] = &[("←→", "button"), ("Enter", "choose"), ("Esc", "cancel")];
 
 impl Screen for NetworkScreen {
     fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
@@ -174,14 +211,30 @@ impl Screen for NetworkScreen {
             NetPane::Traffic => TRAFFIC_KEYS,
             NetPane::Ping => PING_KEYS,
             NetPane::Connections => CONN_KEYS,
-            NetPane::Ports | NetPane::WhoIsOn | NetPane::Speedtest | NetPane::IpConfig => {
-                OTHER_KEYS
+            NetPane::Ports if self.ports.text_focus() => EDIT_KEYS,
+            NetPane::Ports => PORTS_KEYS,
+            NetPane::WhoIsOn if self.whois.text_focus() => EDIT_KEYS,
+            NetPane::WhoIsOn => WHOIS_KEYS,
+            NetPane::Speedtest => SPEED_KEYS,
+            NetPane::IpConfig if self.ipconf.confirm.is_some() => DIALOG_KEYS,
+            NetPane::IpConfig if self.ipconf.form.text_focus() => {
+                if self.ipconf.form.form.focus == 0 {
+                    TARGET_KEYS
+                } else {
+                    EDIT_KEYS
+                }
             }
+            NetPane::IpConfig => IP_KEYS,
         }
     }
 
     fn text_focus(&self) -> bool {
         self.pane_text_focus()
+    }
+
+    /// A speed test, an IP change, an adapter restart or a DNS flush runs.
+    fn busy(&self) -> bool {
+        self.speed.running() || self.ipconf.busy()
     }
 }
 
@@ -200,9 +253,17 @@ impl NetworkScreen {
     /// After a pane change (key, click, [`NetworkScreen::open`]): fields stop taking
     /// keys (an unapplied targets edit is dropped) and the hidden pane's jobs stop.
     fn pane_changed(&mut self) {
+        self.close_fields();
+        self.stop_hidden();
+    }
+
+    /// Every field stops taking keys; IP config's dialog and adapter lookup are dropped.
+    fn close_fields(&mut self) {
         self.ping.cancel_edit();
         self.conns.filtering = false;
-        self.stop_hidden();
+        self.ports.form.stop();
+        self.whois.form.stop();
+        self.ipconf.cancel_pending();
     }
 
     /// The selected adapter's name.
@@ -230,7 +291,10 @@ impl NetworkScreen {
         match self.pane() {
             NetPane::Ping => self.ping.text_focus(),
             NetPane::Connections => self.conns.filtering,
-            _ => false,
+            NetPane::Ports => self.ports.text_focus(),
+            NetPane::WhoIsOn => self.whois.text_focus(),
+            NetPane::IpConfig => self.ipconf.text_focus(),
+            NetPane::Info | NetPane::Traffic | NetPane::Speedtest => false,
         }
     }
 
@@ -267,18 +331,20 @@ impl NetworkScreen {
         self.selected = self.list.selected().map(|i| list[i].name.clone());
     }
 
-    /// Leaving the tab: the pane's jobs stop and its fields stop taking keys.
+    /// Leaving the tab: the pane's jobs stop and its fields stop taking keys (an open
+    /// dialog is cancelled). A running speed test or network change goes on.
     pub fn leave(&mut self) {
         self.traffic.stop();
         self.ping.stop();
-        self.ping.cancel_edit();
-        self.conns.filtering = false;
+        self.close_fields();
     }
 
-    /// `r`: the adapters (and the connections) are read again at the next tick.
+    /// `r`: the adapters (and the connections, and `avlt.toml`) are read again at the
+    /// next tick.
     pub fn refresh(&mut self) {
         self.adapters_due = None;
         self.conns.stale = true;
+        self.ipconf.refresh();
     }
 
     /// Stops what the visible pane and adapter do not need: the own traffic meter
@@ -323,13 +389,14 @@ impl NetworkScreen {
             }
             NetPane::Ping => self.ping.ensure(runner),
             NetPane::Connections => self.conns.ensure(runner),
-            // Ports, Who is on, Speed test, IP config.
-            _ => {}
+            NetPane::IpConfig => self.ipconf.ensure_config(runner),
+            // They run on a key.
+            NetPane::Info | NetPane::Ports | NetPane::WhoIsOn | NetPane::Speedtest => {}
         }
     }
 
-    /// Applies what the jobs posted; the notice of a job that just finished (none of
-    /// this pane set's jobs gives one).
+    /// Applies what the jobs posted; the notice of a job that just finished (a speed
+    /// test, a network change, a DNS flush). After a change the adapters are read again.
     pub fn poll(&mut self) -> Option<Notice> {
         if let Some(r) = finished(&mut self.adapters_task) {
             self.set_adapters(Slot::from_result(r));
@@ -337,7 +404,14 @@ impl NetworkScreen {
         self.traffic.poll();
         self.ping.poll();
         self.conns.poll();
-        None
+        self.ports.poll();
+        self.whois.poll();
+        let speed = self.speed.poll();
+        let (ip, changed) = self.ipconf.poll();
+        if changed {
+            self.adapters_due = None;
+        }
+        ip.or(speed)
     }
 
     pub fn handle(&mut self, key: KeyEvent, feeds: &Feeds, cx: &mut Cx) {
@@ -357,6 +431,7 @@ impl NetworkScreen {
 
     /// A key for the visible pane; `true` when it used it.
     fn pane_key(&mut self, key: KeyEvent, _feeds: &Feeds, cx: &mut Cx) -> bool {
+        let selected = self.selected.clone();
         match self.pane() {
             NetPane::Info => match key.code {
                 KeyCode::Char('c') => {
@@ -373,11 +448,11 @@ impl NetworkScreen {
             },
             NetPane::Ping => self.ping.handle(key),
             NetPane::Connections => self.conns.handle(key),
-            NetPane::Traffic
-            | NetPane::Ports
-            | NetPane::WhoIsOn
-            | NetPane::Speedtest
-            | NetPane::IpConfig => false,
+            NetPane::Ports => self.ports.handle(key, cx.runner),
+            NetPane::WhoIsOn => self.whois.handle(key, cx.runner),
+            NetPane::Speedtest => self.speed.handle(key, cx.runner),
+            NetPane::IpConfig => self.ipconf.handle(key, selected.as_deref(), cx),
+            NetPane::Traffic => false,
         }
     }
 
@@ -412,8 +487,12 @@ impl NetworkScreen {
         }
     }
 
-    /// Clicks pick a sub-tab or an adapter; the wheel scrolls the list under it.
-    pub fn on_mouse(&mut self, m: MouseEvent, _feeds: &Feeds) {
+    /// Clicks pick a sub-tab or an adapter, or edit a form; the wheel scrolls the list
+    /// under it. With IP config's dialog open, clicks only answer it.
+    pub fn on_mouse(&mut self, m: MouseEvent, _feeds: &Feeds, cx: &mut Cx) {
+        if self.pane() == NetPane::IpConfig && self.ipconf.confirm.is_some() {
+            return self.ipconf.on_mouse(m, cx);
+        }
         if self.sub.on_mouse(m) {
             return self.pane_changed();
         }
@@ -437,7 +516,10 @@ impl NetworkScreen {
         match self.pane() {
             NetPane::Ping => self.ping.on_mouse(m),
             NetPane::Connections => self.conns.on_mouse(m),
-            _ => {}
+            NetPane::Ports => self.ports.on_mouse(m),
+            NetPane::WhoIsOn => self.whois.on_mouse(m),
+            NetPane::IpConfig => self.ipconf.on_mouse(m, cx),
+            NetPane::Info | NetPane::Traffic | NetPane::Speedtest => {}
         }
     }
 
@@ -452,6 +534,11 @@ impl NetworkScreen {
             Layout::horizontal([Constraint::Length(left_w), Constraint::Fill(1)]).areas(main);
         self.render_adapters(f, left);
         self.render_pane(f, right, feeds, marker);
+        if self.pane() == NetPane::IpConfig
+            && let Some(dialog) = &mut self.ipconf.confirm
+        {
+            dialog.render(f, area);
+        }
     }
 
     fn render_adapters(&mut self, f: &mut Frame, area: Rect) {
@@ -534,18 +621,10 @@ impl NetworkScreen {
             }
             NetPane::Ping => self.ping.render(f, area),
             NetPane::Connections => self.conns.render(f, area),
-            pane @ (NetPane::Ports | NetPane::WhoIsOn | NetPane::Speedtest | NetPane::IpConfig) => {
-                let title = NetPane::TITLES[pane.index()].to_uppercase();
-                let blk = panel(&title, CYAN, None);
-                let inner = blk.inner(area).inner(Margin::new(1, 0));
-                f.render_widget(blk, area);
-                let lines = vec![
-                    Line::from(s("Coming soon in the terminal UI. Meanwhile:", DIM)),
-                    Line::default(),
-                    Line::from(s(pane.cli_hint(), FG)),
-                ];
-                f.render_widget(Paragraph::new(lines), inner);
-            }
+            NetPane::Ports => self.ports.render(f, area),
+            NetPane::WhoIsOn => self.whois.render(f, area),
+            NetPane::Speedtest => self.speed.render(f, area),
+            NetPane::IpConfig => self.ipconf.render(f, area),
         }
     }
 }
@@ -574,6 +653,48 @@ impl NetworkScreen {
         self.ping.fill_sample();
         self.conns.data = Slot::Ready(crate::tui::screens::sample::connections());
         self.conns.stale = false;
+        self.fill_tool_samples();
+    }
+
+    /// Results in Ports, Who is on and Speed test; the default profiles in IP config.
+    fn fill_tool_samples(&mut self) {
+        use crate::jobs::Status;
+        use avlt_core::net::model::{PortStatus, VendorSource, WhoIsOn};
+        use avlt_core::net::ports::COMMON_PORTS;
+        let ip = std::net::Ipv4Addr::new(192, 168, 1, 71);
+        self.ports.form.form.fields[0] =
+            crate::tui::widgets::Field::text("Host").with_value("192.168.1.71");
+        self.ports.check.status = Status::Done((ip, 80, true));
+        let open = [80, 443, 8080];
+        self.ports.scan.status = Status::Done((
+            ip,
+            COMMON_PORTS
+                .iter()
+                .map(|&(port, service)| PortStatus {
+                    port,
+                    service: service.into(),
+                    open: open.contains(&port),
+                })
+                .collect(),
+        ));
+        self.whois.form.form.fields[0] =
+            crate::tui::widgets::Field::text("Host").with_value("192.168.1.71");
+        self.whois.task.status = Status::Done(WhoIsOn {
+            ip,
+            mac: Some("00-1D-C1-0A-22-7F".into()),
+            vendor: Some("Audinate Pty Limited".into()),
+            vendor_source: Some(VendorSource::Oui),
+        });
+        self.speed.task.status = Status::Done(speedtest::SpeedOutcome::Done(serde_json::json!({
+            "ping": { "latency": 8.4, "jitter": 0.9 },
+            "download": { "bandwidth": 61_250_000 },
+            "upload": { "bandwidth": 12_400_000 },
+            "packetLoss": 0.0,
+            "isp": "Movistar",
+            "server": { "name": "Vodafone ES", "location": "Madrid" },
+        })));
+        self.ipconf
+            .set_config(Ok(avlt_core::config::Config::default()));
     }
 }
 

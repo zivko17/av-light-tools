@@ -406,7 +406,13 @@ fn pane_change_closes_fields() {
         row: 0,
         modifiers: KeyModifiers::NONE,
     };
-    scr.on_mouse(click, &feeds);
+    let mut cx = Cx {
+        runner: &r,
+        admin: false,
+        effects: Vec::new(),
+        notice: None,
+    };
+    scr.on_mouse(click, &feeds, &mut cx);
     assert_eq!(scr.pane(), NetPane::Info);
     assert!(!scr.text_focus());
 }
@@ -469,4 +475,420 @@ fn renders_all_panes() {
     a.network_mut().open(NetPane::Ping);
     app_key(&mut a, ch('a'));
     crate::tui::test_util::draw(&mut a, 100, 30);
+}
+
+// ---------------------------------------------------------------- Ports, Who is on,
+// Speed test, IP config. Nothing here changes the network: IP config runs on doubles
+// (`IpOps`), and the pane's default ops in tests are inert too.
+
+mod changes {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::time::{Duration, Instant};
+
+    use avlt_core::Error;
+    use avlt_core::config::Config;
+
+    use super::*;
+    use crate::jobs::Status;
+    use crate::tui::screens::network::ipconfig::IpOps;
+    use crate::tui::screens::network::speedtest::{SpeedOutcome, outcome};
+
+    /// Ops that change nothing, for the fields a test does not count.
+    fn inert() -> IpOps {
+        IpOps {
+            load: || Ok(Config::default()),
+            setip_adapter: |_| Ok(named("Ethernet")),
+            find_adapter: |n| Ok(named(n)),
+            apply: |_, _| Err(Error::Other("double".into())),
+            wait: |n, _| Some(named(n)),
+            restart: |_| Err(Error::Other("double".into())),
+            flush: || Err(Error::Other("double".into())),
+        }
+    }
+
+    fn cx(runner: &Runner, admin: bool) -> Cx<'_> {
+        Cx {
+            runner,
+            admin,
+            effects: Vec::new(),
+            notice: None,
+        }
+    }
+
+    /// The IP config pane with the default profiles (`0`, `1`) and `ops`.
+    fn ip_screen(ops: IpOps) -> NetworkScreen {
+        let mut scr = NetworkScreen::default();
+        scr.set_adapters(Slot::Ready(sample::network_adapters()));
+        scr.ipconf.ops = ops;
+        scr.ipconf.set_config(Ok(Config::default()));
+        scr.open(NetPane::IpConfig);
+        scr
+    }
+
+    fn send(scr: &mut NetworkScreen, cx: &mut Cx, keys: &[KeyEvent]) {
+        let feeds = Feeds::default();
+        for &k in keys {
+            scr.handle(k, &feeds, cx);
+        }
+    }
+
+    fn typed(text: &str) -> Vec<KeyEvent> {
+        text.chars().map(ch).collect()
+    }
+
+    /// Polls until `done` holds (5 s at most).
+    fn wait_for(scr: &mut NetworkScreen, done: impl Fn(&NetworkScreen) -> bool) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done(scr) {
+            assert!(Instant::now() < end, "timed out");
+            scr.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn ipconfig_invalid_target_marks_field() {
+        let r = runner();
+        let mut scr = ip_screen(inert());
+        let mut c = cx(&r, true);
+        send(&mut scr, &mut c, &[ch('e')]);
+        assert!(scr.text_focus(), "e edits the form");
+        send(&mut scr, &mut c, &[key(KeyCode::Backspace); 4]);
+        send(&mut scr, &mut c, &typed("192.168.1.300/24"));
+        send(&mut scr, &mut c, &[key(KeyCode::Enter)]);
+        let err = scr.ipconf.form.form.fields[0].error.clone();
+        assert!(err.is_some_and(|e| e.contains("192.168.1.300")));
+        assert!(scr.ipconf.confirm.is_none(), "nothing opens");
+        assert!(!scr.ipconf.looking_up(), "no adapter lookup either");
+        assert!(scr.text_focus(), "back in the field to fix it");
+        let s = draw(&mut scr, &Feeds::default(), 170, 48);
+        assert!(s.contains("192.168.1.300"), "{s}");
+        // A bad gateway is marked on the gateway field.
+        send(&mut scr, &mut c, &[key(KeyCode::Esc)]);
+        scr.ipconf.form.form.fields[0] =
+            crate::tui::widgets::Field::text("Target").with_value("192.168.1.25/24");
+        scr.ipconf.form.form.fields[1] =
+            crate::tui::widgets::Field::text("Gateway").with_value("192.168.1");
+        send(&mut scr, &mut c, &[key(KeyCode::Enter)]);
+        assert!(scr.ipconf.form.form.fields[1].error.is_some());
+        assert!(scr.ipconf.confirm.is_none());
+    }
+
+    static ADMIN_APPLIED: AtomicUsize = AtomicUsize::new(0);
+    static ADMIN_LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn ipconfig_needs_admin() {
+        let r = runner();
+        let mut scr = ip_screen(IpOps {
+            apply: |_, _| {
+                ADMIN_APPLIED.fetch_add(1, SeqCst);
+                Ok(())
+            },
+            setip_adapter: |_| {
+                ADMIN_LOOKUPS.fetch_add(1, SeqCst);
+                Ok(named("Ethernet"))
+            },
+            ..inert()
+        });
+        let mut c = cx(&r, false);
+        send(&mut scr, &mut c, &[key(KeyCode::Enter)]);
+        let title = scr.ipconf.confirm.as_ref().map(|d| d.title.clone());
+        assert_eq!(title.as_deref(), Some("Relaunch as administrator?"));
+        assert!(scr.text_focus(), "the dialog takes the keys");
+        // Typed ahead, before the dialog is drawn: nothing.
+        send(&mut scr, &mut c, &[ch('y')]);
+        assert!(c.effects.is_empty());
+        let s = draw(&mut scr, &Feeds::default(), 170, 48);
+        assert!(s.contains("Relaunch as administrator?"), "{s}");
+        send(&mut scr, &mut c, &[ch('y')]);
+        assert_eq!(c.effects, vec![Effect::RelaunchAdmin]);
+        assert!(scr.ipconf.confirm.is_none());
+        assert!(!scr.busy());
+        // `R` needs it too.
+        let mut c = cx(&r, false);
+        send(&mut scr, &mut c, &[ch('R')]);
+        let title = scr.ipconf.confirm.as_ref().map(|d| d.title.clone());
+        assert_eq!(title.as_deref(), Some("Relaunch as administrator?"));
+        send(&mut scr, &mut c, &[key(KeyCode::Esc)]);
+        assert!(c.effects.is_empty(), "cancelled");
+        std::thread::sleep(Duration::from_millis(50));
+        scr.poll();
+        assert_eq!(ADMIN_APPLIED.load(SeqCst), 0, "never applied");
+        assert_eq!(ADMIN_LOOKUPS.load(SeqCst), 0, "not even looked up");
+    }
+
+    static ONCE_APPLIED: AtomicUsize = AtomicUsize::new(0);
+    static ONCE_RELEASE: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn ipconfig_double_enter_applies_once() {
+        let r = runner();
+        let mut scr = ip_screen(IpOps {
+            apply: |_, _| {
+                ONCE_APPLIED.fetch_add(1, SeqCst);
+                let end = Instant::now() + Duration::from_secs(5);
+                while !ONCE_RELEASE.load(SeqCst) && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(())
+            },
+            ..inert()
+        });
+        let mut c = cx(&r, true);
+        send(&mut scr, &mut c, &[key(KeyCode::Enter)]);
+        assert!(
+            scr.ipconf.looking_up(),
+            "the adapter is looked up on the runner"
+        );
+        // Enter again while it looks up: nothing more.
+        send(&mut scr, &mut c, &[key(KeyCode::Enter)]);
+        wait_for(&mut scr, |s| s.ipconf.confirm.is_some());
+        let lines: Vec<String> = scr.ipconf.confirm.as_ref().map_or(Vec::new(), |d| {
+            d.lines.iter().map(ToString::to_string).collect()
+        });
+        let text = lines.join(" ");
+        assert!(
+            text.contains("Set DHCP (automatic) on 'Ethernet'?"),
+            "{text}"
+        );
+        // The focus starts on Cancel: Enter there applies nothing.
+        draw(&mut scr, &Feeds::default(), 170, 48);
+        send(&mut scr, &mut c, &[key(KeyCode::Enter)]);
+        assert!(scr.ipconf.confirm.is_none());
+        assert!(!scr.busy());
+        // Again, confirmed this time.
+        send(&mut scr, &mut c, &[key(KeyCode::Enter)]);
+        wait_for(&mut scr, |s| s.ipconf.confirm.is_some());
+        draw(&mut scr, &Feeds::default(), 170, 48);
+        send(
+            &mut scr,
+            &mut c,
+            &[key(KeyCode::Right), key(KeyCode::Enter)],
+        );
+        assert!(scr.busy(), "the change counts as busy");
+        // While it runs: no other dialog, by Enter or R.
+        send(&mut scr, &mut c, &[key(KeyCode::Enter), ch('y'), ch('R')]);
+        assert!(scr.ipconf.confirm.is_none());
+        assert!(!scr.ipconf.looking_up());
+        assert!(c.notice.is_some(), "it says why");
+        ONCE_RELEASE.store(true, SeqCst);
+        wait_for(&mut scr, |s| !s.busy());
+        assert_eq!(ONCE_APPLIED.load(SeqCst), 1, "applied once");
+        let s = draw(&mut scr, &Feeds::default(), 170, 48);
+        assert!(s.contains("192.168.1.42/24"), "the re-read adapter\n{s}");
+    }
+
+    #[test]
+    fn ipconfig_no_ip_yet() {
+        let r = runner();
+        let mut scr = ip_screen(IpOps {
+            apply: |_, _| Ok(()),
+            wait: |_, _| None,
+            ..inert()
+        });
+        let mut c = cx(&r, true);
+        send(&mut scr, &mut c, &[key(KeyCode::Enter)]);
+        wait_for(&mut scr, |s| s.ipconf.confirm.is_some());
+        draw(&mut scr, &Feeds::default(), 170, 48);
+        send(&mut scr, &mut c, &[ch('y')]);
+        wait_for(&mut scr, |s| !s.busy());
+        let s = draw(&mut scr, &Feeds::default(), 170, 48);
+        assert!(s.contains("No IP yet, wait and press r"), "{s}");
+    }
+
+    #[test]
+    fn ipconfig_profiles_cycle() {
+        let r = runner();
+        let mut scr = ip_screen(inert());
+        let mut c = cx(&r, true);
+        assert_eq!(scr.ipconf.form.form.text(0), "dhcp");
+        send(&mut scr, &mut c, &[ch('e')]);
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            send(&mut scr, &mut c, &[key(KeyCode::Right)]);
+            seen.push(scr.ipconf.form.form.text(0).to_string());
+        }
+        assert_eq!(seen, ["0", "1", "dhcp"]);
+        send(&mut scr, &mut c, &[key(KeyCode::Left)]);
+        assert_eq!(scr.ipconf.form.form.text(0), "1");
+        assert_eq!(scr.pane(), NetPane::IpConfig, "←→ stay in the field");
+        let s = draw(&mut scr, &Feeds::default(), 170, 48);
+        assert!(s.contains("192.168.1.99/24"), "the profile is shown\n{s}");
+        // A typed address keeps ←→ for the cursor.
+        send(&mut scr, &mut c, &[key(KeyCode::Backspace)]);
+        send(&mut scr, &mut c, &typed("10.0.0.5/8"));
+        send(&mut scr, &mut c, &[key(KeyCode::Left)]);
+        assert_eq!(scr.ipconf.form.form.text(0), "10.0.0.5/8");
+        // Not editing, ←→ change the pane.
+        send(&mut scr, &mut c, &[key(KeyCode::Esc), key(KeyCode::Right)]);
+        assert_eq!(scr.pane(), NetPane::Info);
+    }
+
+    #[test]
+    fn ports_field_validation() {
+        let r = runner();
+        let mut scr = NetworkScreen::default();
+        scr.open(NetPane::Ports);
+        let mut c = cx(&r, false);
+        assert_eq!(scr.ports.form.form.text(1), "80");
+        for bad in ["0", "70000"] {
+            scr.ports.form.form.fields[0] =
+                crate::tui::widgets::Field::text("Host").with_value("127.0.0.1");
+            scr.ports.form.form.fields[1] =
+                crate::tui::widgets::Field::int("Port", "", Some(1)).with_value(bad);
+            send(&mut scr, &mut c, &[key(KeyCode::Enter)]);
+            assert!(
+                scr.ports.form.form.fields[1].error.is_some(),
+                "{bad} is refused"
+            );
+            assert!(!scr.ports.running(), "{bad}: nothing runs");
+        }
+        let s = draw(&mut scr, &Feeds::default(), 170, 48);
+        assert!(s.contains("at most 65535"), "{s}");
+        // No host: the host field.
+        // (The error put the keys in the field: Esc gives them back first.)
+        assert!(scr.text_focus());
+        send(&mut scr, &mut c, &[key(KeyCode::Esc)]);
+        scr.ports.form.form.fields[0] = crate::tui::widgets::Field::text("Host");
+        send(&mut scr, &mut c, &[ch('s')]);
+        assert!(scr.ports.form.form.fields[0].error.is_some());
+        assert!(!scr.ports.running());
+    }
+
+    #[test]
+    fn ports_results_render() {
+        use avlt_core::net::model::PortStatus;
+        let mut scr = NetworkScreen::default();
+        scr.open(NetPane::Ports);
+        let ip = Ipv4Addr::new(192, 168, 1, 10);
+        scr.ports.check.status = Status::Done((ip, 80, true));
+        scr.ports.scan.status = Status::Done((
+            ip,
+            vec![
+                PortStatus {
+                    port: 22,
+                    service: "SSH".into(),
+                    open: false,
+                },
+                PortStatus {
+                    port: 80,
+                    service: "HTTP".into(),
+                    open: true,
+                },
+            ],
+        ));
+        let s = draw(&mut scr, &Feeds::default(), 170, 48);
+        assert!(s.contains("OPEN") && s.contains("192.168.1.10:80"), "{s}");
+        assert!(s.contains("SSH") && s.contains("closed"), "{s}");
+        scr.ports.check.status = Status::Done((ip, 81, false));
+        let s = draw(&mut scr, &Feeds::default(), 100, 30);
+        assert!(s.contains("CLOSED"), "{s}");
+    }
+
+    #[test]
+    fn whois_result_rows() {
+        use avlt_core::net::model::{VendorSource, WhoIsOn};
+        let mut scr = NetworkScreen::default();
+        scr.open(NetPane::WhoIsOn);
+        let ip = Ipv4Addr::new(192, 168, 1, 20);
+        scr.whois.task.status = Status::Done(WhoIsOn {
+            ip,
+            mac: Some("00-1D-C1-AA-BB-CC".into()),
+            vendor: Some("Audinate".into()),
+            vendor_source: Some(VendorSource::Oui),
+        });
+        let s = draw(&mut scr, &Feeds::default(), 170, 48);
+        for want in ["192.168.1.20", "00-1D-C1-AA-BB-CC", "Audinate", "embedded"] {
+            assert!(s.contains(want), "missing {want}\n{s}");
+        }
+        assert!(s.contains("Offline (embedded OUI only)"), "{s}");
+        scr.whois.task.status = Status::Done(WhoIsOn {
+            ip,
+            mac: None,
+            vendor: None,
+            vendor_source: None,
+        });
+        let s = draw(&mut scr, &Feeds::default(), 100, 30);
+        assert!(s.contains("No ARP response"), "{s}");
+    }
+
+    #[test]
+    fn speedtest_missing_tool_message() {
+        let missing = outcome(Err(Error::MissingTool {
+            tool: "speedtest".into(),
+            hint: "winget install Ookla.Speedtest.CLI".into(),
+        }));
+        assert!(matches!(missing, Ok(SpeedOutcome::Missing(_))));
+        let mut scr = NetworkScreen::default();
+        scr.open(NetPane::Speedtest);
+        scr.speed.task.status = Status::Done(missing.unwrap());
+        let s = draw(&mut scr, &Feeds::default(), 100, 30);
+        assert!(s.contains("winget install Ookla.Speedtest.CLI"), "{s}");
+        // Other errors stay errors.
+        assert!(outcome(Err(Error::Other("x".into()))).is_err());
+    }
+
+    #[test]
+    fn speedtest_result_in_mbps() {
+        let v = serde_json::json!({
+            "ping": { "latency": 12.5, "jitter": 1.2 },
+            "download": { "bandwidth": 12_500_000 },
+            "upload": { "bandwidth": 2_500_000 },
+            "isp": "Movistar",
+            "server": { "name": "Vodafone", "location": "Madrid" },
+        });
+        let mut scr = NetworkScreen::default();
+        scr.open(NetPane::Speedtest);
+        scr.speed.task.status = Status::Done(SpeedOutcome::Done(v));
+        let s = draw(&mut scr, &Feeds::default(), 170, 48);
+        for want in ["100.0 Mbps", "20.0 Mbps", "12.5 ms", "Vodafone", "Movistar"] {
+            assert!(s.contains(want), "missing {want}\n{s}");
+        }
+    }
+
+    static FLUSHED: AtomicUsize = AtomicUsize::new(0);
+
+    #[test]
+    fn flush_dns_no_confirm() {
+        let r = runner();
+        let mut scr = ip_screen(IpOps {
+            flush: || {
+                FLUSHED.fetch_add(1, SeqCst);
+                Ok(())
+            },
+            ..inert()
+        });
+        let mut c = cx(&r, false);
+        send(&mut scr, &mut c, &[ch('F')]);
+        assert!(scr.ipconf.confirm.is_none(), "no dialog");
+        let end = Instant::now() + Duration::from_secs(5);
+        let mut notice = None;
+        while notice.is_none() {
+            assert!(Instant::now() < end, "timed out");
+            notice = scr.poll();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(FLUSHED.load(SeqCst), 1);
+        assert!(notice.is_some_and(|n| n.text.contains("DNS cache cleared")));
+    }
+
+    #[test]
+    fn form_panes_give_keys_back() {
+        let mut a = app();
+        app_key(&mut a, ch('2'));
+        for pane in [NetPane::Ports, NetPane::WhoIsOn, NetPane::IpConfig] {
+            a.network_mut().open(pane);
+            assert!(!a.text_focus(), "{pane:?}");
+            app_key(&mut a, ch('e'));
+            assert!(a.text_focus(), "{pane:?}");
+            assert!(app_key(&mut a, ch('q')).is_empty(), "q types");
+            app_key(&mut a, key(KeyCode::Esc));
+            assert!(!a.text_focus(), "{pane:?}");
+        }
+        // Leaving the tab closes the field.
+        app_key(&mut a, ch('e'));
+        a.network_mut().leave();
+        assert!(!a.text_focus());
+    }
 }
