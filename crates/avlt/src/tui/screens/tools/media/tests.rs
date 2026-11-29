@@ -246,19 +246,31 @@ fn form_builds_every_operation() {
     assert!(request(OpKind::Convert, &form(OpKind::Convert)).is_err());
 }
 
+/// A folder for trim is refused by the job (the UI thread never looks at the disk): the
+/// form takes it, the job fails with the reason.
 #[test]
 fn trim_rejects_folder() {
     let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.wav"), b"x").unwrap();
+    let out = tempfile::tempdir().unwrap();
     let r = runner();
-    let mut pane = MediaPane::default();
-    pane.set_kind(OpKind::Trim);
-    set(&mut pane, PATH, &format!("\"{}\"", dir.path().display()));
-    assert_eq!(pane.submit(&mut cx(&r)), Submitted::Invalid);
-    let err = pane.form().fields[PATH].error.as_deref().unwrap();
-    assert!(err.contains("single file"), "{err}");
-    assert_eq!(pane.form().focus, PATH);
-    assert!(pane.jobs.is_empty() && !pane.busy());
-    let s = draw_with(170, 48, |f| pane.render(f, f.area(), true, false, false));
+    let mut scr = screen(ops(ffmpeg_ok, a_ok), dir.path(), out.path());
+    scr.media_mut().set_kind(OpKind::Trim);
+    let req = request(OpKind::Trim, scr.media().form());
+    assert!(matches!(req, Ok(Request::Job(_))), "{req:?}");
+    scr.handle(key(KeyCode::Enter), &mut cx(&r));
+    let n = wait_until(&mut scr, &r, |s| !s.busy()).unwrap();
+    assert!(n.text.contains("single file"), "{n:?}");
+    let JobState::Failed(e) = &scr.media().jobs[0].state else {
+        panic!("{:?}", states(&scr));
+    };
+    assert!(e.contains("trim takes a single file, not a folder"), "{e}");
+    assert_eq!(
+        std::fs::read_dir(out.path()).unwrap().count(),
+        0,
+        "nothing ran"
+    );
+    let s = draw_with(170, 48, |f| scr.render(f, f.area()));
     assert!(s.contains("single file"), "{s}");
 }
 

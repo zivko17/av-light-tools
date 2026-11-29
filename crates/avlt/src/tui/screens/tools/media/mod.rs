@@ -211,10 +211,8 @@ pub fn request(kind: OpKind, form: &Form) -> std::result::Result<Request, (usize
         },
         OpKind::Normalize => MediaOp::Normalize,
         OpKind::Trim => {
-            // Looks at the disk on the UI thread: one `stat`.
-            if input.is_dir() {
-                return Err((PATH, "trim takes a single file, not a folder".to_string()));
-            }
+            // A folder is refused by the job (`run_batch`): no disk access on the UI thread,
+            // where an unreachable network path would freeze it.
             let start = form.text(OPT).trim();
             let end = form.text(OPT + 1).trim();
             MediaOp::Trim {
@@ -308,11 +306,16 @@ pub struct Batch {
     pub cancelled: bool,
 }
 
-/// One job, on the runner: find ffmpeg, expand the input, pick and
+/// One job, on the runner: refuse a folder for trim, find ffmpeg, expand the input, pick and
 /// create the output folder, then each file in turn (checking the cancel flag before
 /// each), posting the progress. A cancel stops before the next file and keeps the
 /// results so far; one before the first file (or a setup error) is an error.
 pub fn run_batch(ops: MediaOps, spec: &JobSpec, tx: &Sender<Msg<Batch>>) -> Result<Batch> {
+    if matches!(spec.op, MediaOp::Trim { .. }) && spec.input.is_dir() {
+        return Err(Error::Other(
+            "trim takes a single file, not a folder".into(),
+        ));
+    }
     let ffmpeg = (ops.ffmpeg)()?;
     let inputs = media::collect_inputs(&spec.input)?;
     let dir = match &spec.out_dir {
