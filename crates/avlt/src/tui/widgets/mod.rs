@@ -18,7 +18,7 @@ pub use bar::bar;
 pub use dialog::Confirm;
 pub use form::{Field, FieldKind, Form, FormOutcome, VALUE_W};
 pub use history::History;
-pub use input::{InputOutcome, TextInput};
+pub use input::{InputOutcome, TextInput, is_altgr, types_text};
 pub use list::ListState;
 pub use panel::panel;
 pub use progress::progress_line;
@@ -153,6 +153,78 @@ mod tests {
         assert_eq!(i.cursor(), 2);
         assert_eq!(i.handle(key(KeyCode::Enter)), InputOutcome::Submit);
         assert_eq!(i.handle(key(KeyCode::Esc)), InputOutcome::Cancel);
+    }
+
+    const ALTGR: KeyModifiers = KeyModifiers::CONTROL.union(KeyModifiers::ALT);
+
+    /// Windows reports AltGr as `Ctrl+Alt`: those chars type; `Ctrl` or `Alt` alone do not.
+    #[test]
+    fn altgr_types_in_inputs_and_forms() {
+        let mut i = TextInput::default();
+        for c in ['\\', '@', '€', '#', '|', '[', ']', '{', '}', '~'] {
+            assert_eq!(
+                i.handle(KeyEvent::new(KeyCode::Char(c), ALTGR)),
+                InputOutcome::Changed,
+                "{c:?}"
+            );
+        }
+        assert_eq!(i.value(), "\\@€#|[]{}~");
+        for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            assert_eq!(
+                i.handle(KeyEvent::new(KeyCode::Char('a'), m)),
+                InputOutcome::Ignored
+            );
+        }
+        assert_eq!(i.value(), "\\@€#|[]{}~");
+        // Shift is plain typing.
+        i.handle(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::SHIFT));
+        assert!(i.value().ends_with('A'));
+
+        let mut f = Form::new(vec![
+            Field::text("Path"),
+            Field::choice("P", vec!["a", "b"]),
+        ]);
+        for c in ['\\', '@', '€'] {
+            assert_eq!(
+                f.handle(KeyEvent::new(KeyCode::Char(c), ALTGR)),
+                FormOutcome::Changed
+            );
+        }
+        for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            assert_eq!(
+                f.handle(KeyEvent::new(KeyCode::Char('a'), m)),
+                FormOutcome::Ignored
+            );
+        }
+        assert_eq!(f.text(0), "\\@€");
+        // A choice jumps on an AltGr letter, but not on Ctrl+letter or Ctrl+Alt+arrow.
+        f.handle(key(KeyCode::Tab));
+        assert_eq!(
+            f.handle(KeyEvent::new(KeyCode::Char('b'), KeyModifiers::CONTROL)),
+            FormOutcome::Ignored
+        );
+        assert_eq!(
+            f.handle(KeyEvent::new(KeyCode::Right, ALTGR)),
+            FormOutcome::Ignored
+        );
+        assert_eq!(
+            f.handle(KeyEvent::new(KeyCode::Char('b'), ALTGR)),
+            FormOutcome::Changed
+        );
+        assert_eq!(f.choice(1), 1);
+    }
+
+    /// `[`/`]` need AltGr on a Spanish keyboard; Ctrl or Alt alone, or with an arrow, do
+    /// not switch.
+    #[test]
+    fn subtabs_take_altgr_brackets() {
+        let mut t = SubTabs::new(TITLES);
+        assert!(t.handle(KeyEvent::new(KeyCode::Char(']'), ALTGR)));
+        assert_eq!(t.selected, 1);
+        assert!(!t.handle(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::CONTROL)));
+        assert!(!t.handle(KeyEvent::new(KeyCode::Char(']'), KeyModifiers::ALT)));
+        assert!(!t.handle(KeyEvent::new(KeyCode::Right, ALTGR)));
+        assert_eq!(t.selected, 1);
     }
 
     fn mouse(kind: MouseEventKind, x: u16, y: u16) -> MouseEvent {

@@ -9,7 +9,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use super::input::{InputOutcome, TextInput};
+use super::input::{InputOutcome, TextInput, types_text};
 use crate::tui::theme::{CYAN, DIM, FG, GREEN, RAISED, RED, SEL};
 
 /// Width of a field's value box (less when the area is narrower).
@@ -212,15 +212,17 @@ impl Form {
                     InputOutcome::Cancel | InputOutcome::Ignored => false,
                 }
             }
-            FieldKind::Choice { options, selected } if plain && !options.is_empty() => {
+            FieldKind::Choice { options, selected }
+                if types_text(key.modifiers) && !options.is_empty() =>
+            {
                 let len = options.len();
                 let cur = (*selected).min(len - 1);
                 let to = match key.code {
-                    KeyCode::Left => (cur + len - 1) % len,
-                    KeyCode::Right => (cur + 1) % len,
-                    KeyCode::PageUp => cur.saturating_sub(CHOICE_PAGE),
-                    KeyCode::PageDown => (cur + CHOICE_PAGE).min(len - 1),
-                    // The next option starting with it, wrapping.
+                    KeyCode::Left if plain => (cur + len - 1) % len,
+                    KeyCode::Right if plain => (cur + 1) % len,
+                    KeyCode::PageUp if plain => cur.saturating_sub(CHOICE_PAGE),
+                    KeyCode::PageDown if plain => (cur + CHOICE_PAGE).min(len - 1),
+                    // The next option starting with it, wrapping (an AltGr char too).
                     KeyCode::Char(c) if c.is_alphanumeric() => {
                         let starts = |o: &str| {
                             o.chars()

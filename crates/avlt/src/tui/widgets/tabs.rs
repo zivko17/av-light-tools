@@ -9,6 +9,7 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
+use super::input::types_text;
 use crate::tui::theme::{DIM, SEL};
 
 /// A row of tab titles and the selected one.
@@ -32,15 +33,20 @@ impl SubTabs {
     }
 
     /// `←`/`[` select the previous tab and `→`/`]` the next, wrapping at the ends; `true`
-    /// when the selection changed. Keys with `Ctrl` or `Alt` are not for the tabs.
+    /// when the selection changed. Keys with `Ctrl` or `Alt` are not for the tabs, except
+    /// `[`/`]` typed with AltGr (Windows reports it as `Ctrl+Alt`; Spanish layouts need it).
     ///
     /// Screens with a focused [`super::Form`] offer it the key first and call this only
     /// when the form returns `Ignored` (`←`/`→` change a choice or move a text cursor).
     pub fn handle(&mut self, key: KeyEvent) -> bool {
-        if key
+        let plain = !key
             .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
-        {
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let allowed = match key.code {
+            KeyCode::Char(_) => types_text(key.modifiers),
+            _ => plain,
+        };
+        if !allowed {
             return false;
         }
         let n = self.titles.len();

@@ -32,7 +32,7 @@ use super::screens::system::SystemScreen;
 use super::screens::tools::ToolsScreen;
 use super::screens::video::{VideoPane, VideoScreen};
 use super::theme::{AMBER, BG, BLUE, CYAN, DIM, FG, GREEN, MAGENTA, MIN_SIZE, graph_marker};
-use super::widgets::Confirm;
+use super::widgets::{Confirm, is_altgr};
 use crate::jobs::Runner;
 
 /// How long a [`Notice`] replaces the footer keys.
@@ -435,9 +435,14 @@ impl App {
     /// the help, a focused text field of the screen, the global keys, the screen. While
     /// only the size warning is visible, nothing but `Ctrl+C` acts: no key reaches a
     /// hidden overlay or screen.
+    ///
+    /// `Ctrl+Alt` is AltGr on Windows: it types a char (`Ctrl+Alt+C` is not `Ctrl+C`). Out
+    /// of a text field only its symbols act (`[`/`]`, `?`), never a letter or digit, so a
+    /// real `Ctrl+Alt+letter` does not run a key.
     fn on_key(&mut self, k: KeyEvent, fx: &mut Vec<Effect>) {
-        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
+        let altgr = is_altgr(k.modifiers);
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL) && !altgr;
+        let alt = k.modifiers.contains(KeyModifiers::ALT) && !altgr;
         match k.code {
             KeyCode::Char('c') if ctrl => return fx.push(Effect::Quit),
             _ if self.too_small => return,
@@ -458,7 +463,8 @@ impl App {
         if self.text_focus() {
             return self.screen_key(k, fx);
         }
-        if ctrl || alt {
+        let altgr_symbol = matches!(k.code, KeyCode::Char(c) if !c.is_alphanumeric());
+        if ctrl || alt || (altgr && !altgr_symbol) {
             return;
         }
         if self.help {
@@ -921,6 +927,47 @@ mod tests {
         assert_eq!(a.handle(ctrl_c()), vec![Effect::Quit]);
         a.handle(ctrl_p());
         assert_eq!(a.handle(ctrl_c()), vec![Effect::Quit]);
+    }
+
+    /// AltGr is `Ctrl+Alt` on Windows: `Ctrl+Alt+C`/`Ctrl+Alt+P` are chars, not `Ctrl+C`
+    /// quit or `Ctrl+P` palette; in the palette AltGr chars type.
+    #[test]
+    fn altgr_is_not_ctrl() {
+        let altgr = |c| {
+            Event::Key(KeyEvent::new(
+                KeyCode::Char(c),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            ))
+        };
+        let mut a = app();
+        assert!(a.handle(altgr('c')).is_empty(), "AltGr+c does not quit");
+        assert!(a.handle(altgr('p')).is_empty());
+        assert!(!a.palette.is_open(), "AltGr+p does not open the palette");
+        // No letter or digit acts out of a field.
+        assert!(a.handle(altgr('q')).is_empty());
+        a.handle(altgr('3'));
+        assert_eq!(a.tab(), Tab::Home);
+        // A symbol does: `?` opens the help.
+        a.handle(altgr('?'));
+        assert!(a.help);
+        a.handle(code(KeyCode::Esc));
+        a.handle(ctrl_p());
+        assert!(a.palette.is_open());
+        for c in ['\\', '@', '€', 'c', 'p'] {
+            assert!(a.handle(altgr(c)).is_empty());
+        }
+        assert_eq!(a.palette.query(), "\\@€cp");
+        assert!(a.palette.is_open());
+        // Ctrl or Alt alone do not type.
+        a.handle(Event::Key(KeyEvent::new(
+            KeyCode::Char('a'),
+            KeyModifiers::ALT,
+        )));
+        a.handle(Event::Key(KeyEvent::new(
+            KeyCode::Char('a'),
+            KeyModifiers::CONTROL,
+        )));
+        assert_eq!(a.palette.query(), "\\@€cp");
     }
 
     // The one App test with real feeds; Linux answers Unsupported at once.

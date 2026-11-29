@@ -9,6 +9,18 @@ use ratatui::widgets::Paragraph;
 
 use crate::tui::theme::FG;
 
+/// Windows reports AltGr as `Ctrl+Alt` (crossterm 0.29): with both held the key types the
+/// char of the layout (`\\ @ # | [ ] { } ~ €` on a Spanish keyboard), it is not a shortcut.
+pub fn is_altgr(modifiers: KeyModifiers) -> bool {
+    modifiers.contains(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+/// A char key with these modifiers types text: none (or Shift), or AltGr. `Ctrl` alone and
+/// `Alt` alone are shortcuts.
+pub fn types_text(modifiers: KeyModifiers) -> bool {
+    !modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) || is_altgr(modifiers)
+}
+
 /// What a key did to a [`TextInput`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InputOutcome {
@@ -62,11 +74,7 @@ impl TextInput {
         match key.code {
             KeyCode::Enter => return InputOutcome::Submit,
             KeyCode::Esc => return InputOutcome::Cancel,
-            KeyCode::Char(c)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
+            KeyCode::Char(c) if types_text(key.modifiers) => {
                 let at = self.byte_at(self.cursor);
                 self.value.insert(at, c);
                 self.cursor += 1;
