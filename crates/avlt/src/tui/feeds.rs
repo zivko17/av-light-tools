@@ -582,6 +582,9 @@ fn start_pings(runner: &Runner, hosts: Vec<String>) -> Job<PingMsg> {
         let start = Instant::now();
         let mut failures = vec![0u64; targets.len()];
         let mut tick = tokio::time::interval(Duration::from_secs(1));
+        // A round that outlasts the second (timeouts) delays the next instead of firing
+        // the missed ones back to back.
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
             let round = pnet::ping_round(&targets, &mut failures, start).await;

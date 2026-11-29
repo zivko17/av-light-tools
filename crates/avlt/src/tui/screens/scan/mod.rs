@@ -446,6 +446,8 @@ impl ScanScreen {
         row.ping_live = true;
         let job = runner.spawn(move |tx| async move {
             let mut tick = tokio::time::interval(PING_EVERY);
+            // A slow ping (timeout) delays the next instead of a burst of catch-up pings.
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             loop {
                 tick.tick().await;
                 let rtt = pnet::ping(ip, pnet::PING_TIMEOUT).await;
