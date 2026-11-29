@@ -40,8 +40,6 @@ const WHEEL_ROWS: isize = 3;
 const ITEM_H: u16 = 4;
 /// Larger files are not EDIDs (255 extensions of 128 bytes at most).
 const MAX_FILE: u64 = 256 * BLOCK as u64;
-/// The fixed header every EDID starts with.
-const HEADER: [u8; 8] = [0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x00];
 
 /// What identifies an entry of the list while the feeds come and go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -214,7 +212,8 @@ pub fn clean_path(raw: &str) -> &str {
     raw.trim().trim_matches(['"', '\'']).trim()
 }
 
-/// Reads and checks a `.bin` file (on the runner): it must start like an EDID.
+/// Reads a `.bin` file (on the runner); anything up to [`MAX_FILE`] bytes but empty
+/// opens, broken or not.
 fn open_file(path: &Path) -> Result<EdidSummary> {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_FILE) {
         return Err(Error::Other(format!(
@@ -226,13 +225,9 @@ fn open_file(path: &Path) -> Result<EdidSummary> {
         Error::InvalidInput(m) => Error::Other(m),
         e => e,
     })?;
-    let raw = &resolved.edid.raw;
-    let n = raw.len().min(HEADER.len());
-    if raw.is_empty() || raw[..n] != HEADER[..n] {
-        return Err(Error::Other(format!(
-            "Not an EDID (no 00 FF FF FF FF FF FF 00 header): {}",
-            resolved.name
-        )));
+    // A broken header still opens: CHECKS and the hex show what is wrong with it.
+    if resolved.edid.raw.is_empty() {
+        return Err(Error::Other(format!("Empty file: {}", resolved.name)));
     }
     let findings = check(&resolved.edid);
     Ok(EdidSummary {

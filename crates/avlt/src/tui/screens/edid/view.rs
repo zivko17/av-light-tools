@@ -166,7 +166,8 @@ impl EdidScreen {
     fn render_detail(&mut self, f: &mut Frame, area: Rect, item: &Item, full: bool) {
         let e = &item.summary.resolved.edid;
         let card = card_lines(item);
-        let checks = check_lines(item);
+        // Narrow: CHECKS gets at most this many rows, one per line (no wrapping).
+        let narrow_rows = 4;
         let hex_h = if !self.show_hex {
             0
         } else if full || area.height >= 36 {
@@ -187,7 +188,8 @@ impl EdidScreen {
             (id, chk, mid, bot)
         } else {
             let card_h = u16::try_from(card.len()).unwrap_or(u16::MAX) + 2;
-            let checks_h = (u16::try_from(checks.len()).unwrap_or(u16::MAX) + 2).min(6);
+            let n = check_lines(item, Some(narrow_rows)).len();
+            let checks_h = u16::try_from(n.min(narrow_rows)).unwrap_or(4) + 2;
             let [id, chk, mid, bot] = Layout::vertical([
                 Constraint::Length(card_h),
                 Constraint::Length(checks_h),
@@ -206,7 +208,13 @@ impl EdidScreen {
         let blk = panel("CHECKS", AMBER, None);
         let inner = blk.inner(checks_area).inner(Margin::new(1, 0));
         f.render_widget(blk, checks_area);
-        f.render_widget(Paragraph::new(checks).wrap(Wrap { trim: false }), inner);
+        if full {
+            let lines = check_lines(item, None);
+            f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+        } else {
+            let lines = check_lines(item, Some(narrow_rows));
+            f.render_widget(Paragraph::new(lines), inner);
+        }
 
         self.render_modes(f, modes_area, item);
         if self.show_hex {
@@ -350,21 +358,29 @@ fn card_lines(item: &Item) -> Vec<Line<'static>> {
     lines
 }
 
-/// The decode problems in red, then each finding (problems already listed are not
-/// repeated).
-fn check_lines(item: &Item) -> Vec<Line<'static>> {
+/// CHECKS: the decode problems in red, then each finding (problems already listed are
+/// not repeated), each with its hint dimmed on the line below. With `rows`, the hints
+/// that do not fit are left out, last first, so every finding stays visible.
+fn check_lines(item: &Item, rows: Option<usize>) -> Vec<Line<'static>> {
     let e = &item.summary.resolved.edid;
-    let mut lines: Vec<Line> = e
+    let findings = &item.summary.findings;
+    let hint_of = |msg: &str| {
+        findings
+            .iter()
+            .find(|f| f.message == msg)
+            .and_then(|f| f.hint)
+    };
+    let mut entries: Vec<(Line<'static>, Option<&'static str>)> = e
         .problems
         .iter()
-        .map(|p| Line::from(vec![s("✗  ", RED), s(p.clone(), RED)]))
+        .map(|p| {
+            (
+                Line::from(vec![s("✗  ", RED), s(p.clone(), RED)]),
+                hint_of(p),
+            )
+        })
         .collect();
-    for finding in item
-        .summary
-        .findings
-        .iter()
-        .filter(|f| !e.problems.contains(&f.message))
-    {
+    for finding in findings.iter().filter(|f| !e.problems.contains(&f.message)) {
         let c = match finding.severity {
             Severity::Ok => GREEN,
             Severity::Warn => AMBER,
@@ -375,16 +391,36 @@ fn check_lines(item: &Item) -> Vec<Line<'static>> {
         } else {
             c
         };
-        lines.push(Line::from(vec![
-            s(format!("{}  ", mark(finding.severity)), c),
-            s(finding.message.clone(), text),
-        ]));
+        entries.push((
+            Line::from(vec![
+                s(format!("{}  ", mark(finding.severity)), c),
+                s(finding.message.clone(), text),
+            ]),
+            finding.hint,
+        ));
     }
-    if lines.is_empty() {
-        lines.push(Line::from(vec![
-            s("✓  ", level_color(Level::Good)),
-            s("No problems found", FG),
-        ]));
+    if entries.is_empty() {
+        entries.push((
+            Line::from(vec![
+                s("✓  ", level_color(Level::Good)),
+                s("No problems found", FG),
+            ]),
+            None,
+        ));
+    }
+    // Hints that fit after every finding has its row.
+    let hints = entries.iter().filter(|(_, h)| h.is_some()).count();
+    let room = rows.map_or(hints, |r| r.saturating_sub(entries.len()).min(hints));
+    let mut shown = 0;
+    let mut lines = Vec::new();
+    for (line, hint) in entries {
+        lines.push(line);
+        if let Some(h) = hint
+            && shown < room
+        {
+            shown += 1;
+            lines.push(Line::from(s(format!("   {h}"), DIM)));
+        }
     }
     lines
 }

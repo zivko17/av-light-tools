@@ -178,6 +178,7 @@ fn copy_report() {
     assert!(text.contains("NovaStar MCTRL4K"), "{text}");
     assert!(text.contains("VIC 96"), "{text}");
     assert!(text.contains("active"), "{text}");
+    assert!(text.contains("Normal for projectors"), "the hints: {text}");
 }
 
 #[test]
@@ -381,8 +382,13 @@ fn open_bin_adds_a_file_entry() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("nova.bin");
     std::fs::write(&path, sample::edid_256()).unwrap();
-    let junk = dir.join("junk.bin");
-    std::fs::write(&junk, b"PNG not an edid").unwrap();
+    // A corrupted header byte, as broken projector EDIDs often have.
+    let mut raw = sample::edid_256();
+    raw[1] = 0x7F;
+    let broken = dir.join("broken.bin");
+    std::fs::write(&broken, &raw).unwrap();
+    let empty = dir.join("empty.bin");
+    std::fs::write(&empty, b"").unwrap();
 
     let r = runner();
     let (mut scr, feeds) = novastar();
@@ -395,15 +401,6 @@ fn open_bin_adds_a_file_entry() {
     let s = draw(&mut scr, &feeds, 170, 48);
     assert!(s.contains("file: nova.bin"), "{s}");
 
-    type_path(&mut scr, &feeds, &r, &junk.display().to_string());
-    let n = wait_notice(&mut scr);
-    assert!(n.text.contains("Not an EDID"), "{n:?}");
-    assert_eq!(n.level, Some(avlt_core::sys::format::Level::Bad));
-
-    type_path(&mut scr, &feeds, &r, "/no/such/file.bin");
-    let n = wait_notice(&mut scr);
-    assert!(n.text.contains("File not found"), "{n:?}");
-
     // The file entry can be compared with a display.
     press(
         &mut scr,
@@ -412,7 +409,44 @@ fn open_bin_adds_a_file_entry() {
         &[ch('d'), key(KeyCode::End), key(KeyCode::Enter)],
     );
     assert!(draw(&mut scr, &feeds, 170, 48).contains("identical"));
+    press(&mut scr, &feeds, &r, &[key(KeyCode::Esc)]);
+
+    // A broken header opens: the problem shows in red in CHECKS, with its hint.
+    type_path(&mut scr, &feeds, &r, &broken.display().to_string());
+    let n = wait_notice(&mut scr);
+    assert!(n.text.contains("broken.bin"), "{n:?}");
+    assert_eq!(n.level, Some(avlt_core::sys::format::Level::Good));
+    let s = draw(&mut scr, &feeds, 170, 48);
+    assert!(s.contains("file: broken.bin"), "{s}");
+    assert!(
+        s.contains("✗  Invalid 00 FF FF FF FF FF FF 00 header"),
+        "{s}"
+    );
+    assert!(s.contains("The first bytes are corrupted"), "{s}");
+    assert!(s.contains("0000  00 7F FF"), "{s}");
+
+    type_path(&mut scr, &feeds, &r, &empty.display().to_string());
+    let n = wait_notice(&mut scr);
+    assert!(n.text.contains("Empty file"), "{n:?}");
+    assert_eq!(n.level, Some(avlt_core::sys::format::Level::Bad));
+
+    type_path(&mut scr, &feeds, &r, "/no/such/file.bin");
+    let n = wait_notice(&mut scr);
+    assert!(n.text.contains("File not found"), "{n:?}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn checks_show_a_hint_under_each_finding() {
+    let (mut scr, feeds) = novastar();
+    let s = draw(&mut scr, &feeds, 170, 48);
+    let (warn_y, _) = find(&s, "⚠  Physical size not reported").expect("finding");
+    let (hint_y, _) = find(&s, "Normal for projectors and LED processors").expect("hint");
+    assert_eq!(hint_y, warn_y + 1, "{s}");
+    // Narrow: at most 6 rows; the findings come before the hints.
+    let s = draw(&mut scr, &feeds, 120, 30);
+    assert!(s.contains("⚠  Physical size not reported"), "{s}");
+    assert!(s.contains("⚠  Preferred timing is 594 MHz"), "{s}");
 }
 
 // Linux: entries(true) is unsupported, the list keeps the live displays.

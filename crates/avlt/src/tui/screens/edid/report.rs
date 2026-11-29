@@ -110,11 +110,23 @@ pub fn report_text(
         out.push_str(&format!("{:<14}{}\n", "Caps", caps(e).join(", ")));
     }
     out.push_str("\nChecks\n");
+    let hint_of = |msg: &str| {
+        findings
+            .iter()
+            .find(|f| f.message == msg)
+            .and_then(|f| f.hint)
+    };
+    let mut push = |m: &str, text: &str, hint: Option<&str>| {
+        out.push_str(&format!("  {m} {text}\n"));
+        if let Some(h) = hint {
+            out.push_str(&format!("    {h}\n"));
+        }
+    };
     for p in &e.problems {
-        out.push_str(&format!("  ✗ {p}\n"));
+        push("✗", p, hint_of(p));
     }
     for f in findings.iter().filter(|f| !e.problems.contains(&f.message)) {
-        out.push_str(&format!("  {} {}\n", mark(f.severity), f.message));
+        push(mark(f.severity), &f.message, f.hint);
     }
     let rows = mode_rows(e, current);
     if !rows.is_empty() {
