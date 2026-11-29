@@ -34,28 +34,55 @@ const NOTES: &[&str] = &[
     "Full: three days. Short: a data-rich report. Mini: one line. From wttr.in.",
 ];
 
-/// `text` without terminal escape sequences: CSI (`ESC [ … final`), OSC (`ESC ] … BEL`
-/// or `ESC \`) and the two-char ones (`ESC x`).
+/// `text` without terminal escape sequences or control characters:
+/// - CSI: `ESC [` or the 8-bit `\u{9b}`, parameters and intermediates, up to the final
+///   byte (`@` to `~`);
+/// - strings up to ST (`ESC \\`, `\u{9c}`) or BEL: OSC (`ESC ]`), DCS (`ESC P`), SOS
+///   (`ESC X`), PM (`ESC ^`) and APC (`ESC _`), and their 8-bit forms;
+/// - charset designations (`ESC ( X`, `ESC ) X`, `ESC * X`, `ESC + X`);
+/// - any other `ESC x` pair;
+/// - every other C0 and C1 control (and DEL) but `\t` and `\n`.
 pub fn strip_ansi(text: &str) -> String {
+    /// What an escape introduces.
+    enum Seq {
+        Csi,
+        Str,
+        Charset,
+        Pair,
+    }
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
-        if c != '\x1b' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('[') => {
-                // Parameters and intermediates, up to the final byte (@ to ~).
+        let seq = match c {
+            '\x1b' => match chars.next() {
+                Some('[') => Seq::Csi,
+                Some(']' | 'P' | 'X' | '^' | '_') => Seq::Str,
+                Some('(' | ')' | '*' | '+') => Seq::Charset,
+                _ => Seq::Pair,
+            },
+            '\u{9b}' => Seq::Csi,
+            '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => Seq::Str,
+            '\t' | '\n' => {
+                out.push(c);
+                continue;
+            }
+            c if c.is_control() => continue,
+            c => {
+                out.push(c);
+                continue;
+            }
+        };
+        match seq {
+            Seq::Csi => {
                 for c in chars.by_ref() {
                     if ('@'..='~').contains(&c) {
                         break;
                     }
                 }
             }
-            Some(']') => {
+            Seq::Str => {
                 while let Some(c) = chars.next() {
-                    if c == '\x07' {
+                    if c == '\x07' || c == '\u{9c}' {
                         break;
                     }
                     if c == '\x1b' && chars.peek() == Some(&'\\') {
@@ -64,7 +91,10 @@ pub fn strip_ansi(text: &str) -> String {
                     }
                 }
             }
-            _ => {}
+            Seq::Charset => {
+                chars.next();
+            }
+            Seq::Pair => {}
         }
     }
     out

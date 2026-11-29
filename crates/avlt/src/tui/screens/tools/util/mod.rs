@@ -15,6 +15,7 @@ pub mod timer;
 pub mod weather;
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use avlt_core::Result;
@@ -44,8 +45,8 @@ use crate::tui::widgets::{Form, VALUE_W, panel};
 pub struct UtilOps {
     /// Source, destination folder, time stamp.
     pub backup: fn(&Path, &Path, &str) -> Result<BackupReport>,
-    /// Folder, pattern.
-    pub search: fn(&Path, &str) -> Result<Vec<SearchHit>>,
+    /// Folder, pattern, the cancel flag (a walk of a whole drive stops when it is set).
+    pub search: fn(&Path, &str, &AtomicBool) -> Result<Vec<SearchHit>>,
     /// The folder searched when none is typed.
     pub user_dir: fn() -> Result<PathBuf>,
     pub open_path: fn(&Path) -> Result<()>,
@@ -65,7 +66,7 @@ impl UtilOps {
         use avlt_platform::sys as psys;
         UtilOps {
             backup: fsops::backup,
-            search: fsops::search,
+            search: fsops::search_cancellable,
             user_dir,
             open_path: psys::open_path,
             weather_city: || crate::cli::env::load_config().map(|c| c.weather_city().to_string()),
@@ -99,7 +100,7 @@ impl Default for UtilOps {
         }
         UtilOps {
             backup: |_, _, _| no(),
-            search: |_, _| no(),
+            search: |_, _, _| no(),
             user_dir: no,
             open_path: |_| no(),
             weather_city: no,
@@ -122,9 +123,24 @@ impl<T> Default for OneShot<T> {
 }
 
 impl<T> OneShot<T> {
-    /// Starts `job`, dropping (and so cancelling) one still running.
+    /// Starts `job`. One still running is cancelled first (see [`OneShot::cancel`]) and
+    /// its result never arrives.
     pub fn start(&mut self, job: Job<Msg<T>>) {
+        self.cancel();
         self.job = Some(job);
+    }
+
+    /// Cancels the running job, if any: its cancel flag is set (blocking work stops only
+    /// where it checks the flag; the rest runs to its end on the runner) and its result
+    /// is dropped. `true` when one was running.
+    pub fn cancel(&mut self) -> bool {
+        match self.job.take() {
+            Some(job) => {
+                job.cancel();
+                true
+            }
+            None => false,
+        }
     }
 
     /// The result, once, when the job has ended.

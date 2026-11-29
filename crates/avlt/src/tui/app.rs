@@ -721,7 +721,13 @@ impl App {
                 self.finish(effects, notice, fx);
             }
             Tab::Edid => self.edid.on_mouse(m, &self.feeds),
-            Tab::Tools => self.tools.on_mouse(m),
+            Tab::Tools => {
+                // A click on the NDI entry: Video → NDI Launch, as `Enter`.
+                if self.tools.on_mouse(m) == Some(Tab::Video) {
+                    self.set_tab(Tab::Video);
+                    self.video.open(VideoPane::NdiLaunch);
+                }
+            }
         }
     }
 

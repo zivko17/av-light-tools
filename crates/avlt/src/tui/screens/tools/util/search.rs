@@ -1,7 +1,8 @@
 //! Tools → Search (Search.ps1 / `avlt util search`): files and folders named like
 //! `*pattern*` under a folder (the user's folder when none is typed). The results list
 //! the path, the size and the date; `Enter` opens the selected one (`open_path`, on the
-//! runner) and `c` copies its path.
+//! runner) and `c` copies its path. A new search cancels the one running, and `Esc`
+//! while searching cancels it (the walk checks the job's cancel flag).
 
 use std::path::{Path, PathBuf};
 
@@ -134,6 +135,10 @@ impl SearchPane {
             FormOutcome::Submit => self.submit(ops, cx),
             FormOutcome::Changed => {}
             FormOutcome::Ignored => match key.code {
+                // `Esc` while searching cancels the search (a second one goes back).
+                KeyCode::Esc if self.cancel() => {
+                    cx.notice = Some(notice("Search cancelled", None));
+                }
                 KeyCode::Esc => *focus = ToolsFocus::List,
                 KeyCode::Down if !self.hits().is_empty() => *focus = ToolsFocus::Results,
                 KeyCode::PageUp | KeyCode::PageDown => self.page(key),
@@ -187,16 +192,26 @@ impl SearchPane {
         let folder = typed_path(self.form.text(FOLDER));
         let (search, user_dir) = (ops.search, ops.user_dir);
         let pat = pattern.clone();
-        self.job.start(run(cx.runner, move |_| {
+        // A search still running is cancelled: its walk stops at the next entry.
+        self.job.start(run(cx.runner, move |tx| {
             let root = match folder {
                 Some(f) => f,
                 None => user_dir()?,
             };
-            let hits = search(&root, &pat)?;
+            let hits = search(&root, &pat, tx.cancel_flag())?;
             Ok((root, hits))
         }));
         self.state = SearchState::Searching(pattern);
         self.sel = ListState::default();
+    }
+
+    /// Cancels a running search; `true` when one ran.
+    pub fn cancel(&mut self) -> bool {
+        if !self.job.cancel() {
+            return false;
+        }
+        self.state = SearchState::Idle;
+        true
     }
 
     /// Opens the selected result on the runner.

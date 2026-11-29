@@ -1,14 +1,16 @@
 #[cfg(not(windows))]
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use avlt_core::config::TuiConfig;
 use avlt_core::sys::weather::{WeatherFormat, weather_url};
 use avlt_core::{Error, Result};
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 
 use super::backup::{BackupState, DEST, SOURCE};
 #[cfg(not(windows))]
@@ -215,6 +217,27 @@ fn weather_strips_ansi() {
     assert_eq!(strip_ansi("+20°C ☀"), "+20°C ☀");
 }
 
+#[test]
+fn strip_ansi_sequences_and_controls() {
+    // Charset designations.
+    assert_eq!(strip_ansi("\x1b(Bq\x1b)0x\x1b(B"), "qx");
+    // DCS, SOS, PM and APC strings, up to ST (ESC \) or BEL.
+    assert_eq!(strip_ansi("a\x1bP1$r0m\x1b\\b"), "ab");
+    assert_eq!(strip_ansi("a\x1bXsos\x07b"), "ab");
+    assert_eq!(strip_ansi("a\x1b^pm\x1b\\b"), "ab");
+    assert_eq!(strip_ansi("a\x1b_apc\x07b"), "ab");
+    // 8-bit CSI, OSC and ST.
+    assert_eq!(strip_ansi("\u{9b}1;31mred\u{9b}0m"), "red");
+    assert_eq!(strip_ansi("a\u{9d}0;title\u{9c}b"), "ab");
+    // Other controls go; tab and newline stay.
+    assert_eq!(strip_ansi("a\rb\x07c\x08d\x7fe\u{85}f"), "abcdef");
+    assert_eq!(strip_ansi("a\tb\nc"), "a\tb\nc");
+    // A lone ESC, and one at the end.
+    assert_eq!(strip_ansi("a\x1b7b\x1b"), "ab");
+    // An unterminated string drops the rest.
+    assert_eq!(strip_ansi("a\x1b]8;;http://x"), "a");
+}
+
 static URLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn fake_fetch(url: &str) -> Result<String> {
@@ -275,7 +298,7 @@ fn search_enter_opens_selected() {
     let r = runner();
     let mut scr = ToolsScreen::default();
     let ops = &mut scr.utils_mut().ops;
-    ops.search = avlt_core::sys::fsops::search;
+    ops.search = avlt_core::sys::fsops::search_cancellable;
     ops.open_path = record_open;
     scr.open(Tool::Search);
     let form = &mut scr.utils_mut().search.form;
@@ -320,6 +343,71 @@ fn search_enter_opens_selected() {
     scr.handle(key(KeyCode::Up), &mut cx(&r));
     scr.handle(key(KeyCode::Up), &mut cx(&r));
     assert_eq!(scr.focus(), ToolsFocus::Form);
+}
+
+static STARTED: AtomicUsize = AtomicUsize::new(0);
+static SAW_CANCEL: AtomicUsize = AtomicUsize::new(0);
+
+/// Walks until cancelled (or 5 s), counting the searches that saw their flag set.
+fn endless_search(
+    _: &std::path::Path,
+    _: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<avlt_core::sys::model::SearchHit>> {
+    STARTED.fetch_add(1, Ordering::SeqCst);
+    let end = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < end {
+        if cancel.load(Ordering::SeqCst) {
+            SAW_CANCEL.fetch_add(1, Ordering::SeqCst);
+            return Err(Error::Other("cancelled".into()));
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(Vec::new())
+}
+
+/// Waits until `n` reaches `want` (or 5 s pass).
+fn wait_count(n: &AtomicUsize, want: usize) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while n.load(Ordering::SeqCst) < want && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert_eq!(n.load(Ordering::SeqCst), want);
+}
+
+#[test]
+fn new_search_cancels_the_running_one() {
+    let r = runner();
+    let mut scr = ToolsScreen::default();
+    scr.utils_mut().ops.search = endless_search;
+    scr.utils_mut().ops.user_dir = || Ok(PathBuf::from("/nowhere"));
+    scr.open(Tool::Search);
+    set(&mut scr.utils_mut().search.form, PATTERN, "show");
+    scr.handle(key(KeyCode::Enter), &mut cx(&r));
+    wait_count(&STARTED, 1);
+    // A second search: the first one's flag is set and its walk stops.
+    scr.handle(key(KeyCode::Enter), &mut cx(&r));
+    wait_count(&SAW_CANCEL, 1);
+    wait_count(&STARTED, 2);
+    assert!(matches!(
+        scr.utils().search.state,
+        SearchState::Searching(_)
+    ));
+    // `Esc` while searching cancels it, with a dim notice; the focus stays.
+    let mut c = cx(&r);
+    scr.handle(key(KeyCode::Esc), &mut c);
+    let n = c.notice.unwrap();
+    assert_eq!((n.text.as_str(), n.level), ("Search cancelled", None));
+    assert_eq!(scr.focus(), ToolsFocus::Form);
+    assert_eq!(scr.utils().search.state, SearchState::Idle);
+    wait_count(&SAW_CANCEL, 2);
+    // The cancelled searches leave no result behind.
+    std::thread::sleep(Duration::from_millis(20));
+    assert_eq!(scr.poll(&r), None);
+    assert_eq!(scr.utils().search.state, SearchState::Idle);
+    // Not searching: `Esc` goes back to the list.
+    scr.handle(key(KeyCode::Esc), &mut cx(&r));
+    assert_eq!(scr.focus(), ToolsFocus::List);
 }
 
 #[test]
@@ -404,6 +492,42 @@ fn ndi_entry_goes_to_video() {
 }
 
 #[test]
+fn ndi_click_goes_to_video() {
+    let click = |x: u16, y: u16| {
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    let mut a = app();
+    a.go_to(Target::Tool(Tool::Timer), &mut Vec::new());
+    let s = draw(&mut a, 170, 48);
+    let (y, line) = s
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains("NDI tools"))
+        .unwrap();
+    let x = line[..line.find("NDI tools").unwrap()].chars().count();
+    a.handle(click(u16::try_from(x).unwrap(), u16::try_from(y).unwrap()));
+    assert_eq!(a.tab(), Tab::Video);
+    assert_eq!(a.video().pane(), VideoPane::NdiLaunch);
+    // A click on another row only selects it.
+    a.go_to(Target::Tool(Tool::Timer), &mut Vec::new());
+    let s = draw(&mut a, 170, 48);
+    let (y, line) = s
+        .lines()
+        .enumerate()
+        .find(|(_, l)| l.contains("Weather "))
+        .unwrap();
+    let x = line[..line.find("Weather").unwrap()].chars().count();
+    a.handle(click(u16::try_from(x).unwrap(), u16::try_from(y).unwrap()));
+    assert_eq!(a.tab(), Tab::Tools);
+    assert_eq!(a.tools().tool(), Tool::Weather);
+}
+
+#[test]
 fn renders_utilities() {
     for (w, h) in [(100, 30), (170, 48), (140, 30)] {
         let mut scr = ToolsScreen::default();
@@ -447,7 +571,7 @@ fn show_utils() {
             failed: vec!["D:\\Show\\locked.mov: access denied".into()],
         })
     };
-    ops.search = |root, _| {
+    ops.search = |root, _, _| {
         Ok((0..12)
             .map(|i| avlt_core::sys::model::SearchHit {
                 path: root.join(format!("Shows\\2026\\cue_{i:02}.wav")),

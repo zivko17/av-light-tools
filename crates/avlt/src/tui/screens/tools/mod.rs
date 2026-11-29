@@ -462,31 +462,39 @@ impl ToolsScreen {
     }
 
     /// A click on a list row selects it (and focuses the list); a click on the form
-    /// focuses it and the field. The wheel moves the list, or scrolls the result.
-    pub fn on_mouse(&mut self, m: MouseEvent) {
+    /// focuses it and the field. The wheel moves the list, or scrolls the result. A
+    /// click on the NDI entry (its row or its panel) asks for Video, as `Enter`.
+    pub fn on_mouse(&mut self, m: MouseEvent) -> Option<Tab> {
         let at = Position::new(m.column, m.row);
+        let click = m.kind == MouseEventKind::Down(MouseButton::Left);
         if self.list_area.contains(at) {
             match m.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     if let Some(&(_, i)) = self.list_rows.iter().find(|(r, _)| r.contains(at)) {
                         self.sel = i;
                         self.focus = ToolsFocus::List;
+                        if self.tool() == Tool::Ndi {
+                            return Some(Tab::Video);
+                        }
                     }
                 }
                 MouseEventKind::ScrollDown => self.select_by(1),
                 MouseEventKind::ScrollUp => self.select_by(-1),
                 _ => {}
             }
-            return;
+            return None;
         }
         if !self.body_area.contains(at) {
-            return;
+            return None;
+        }
+        if self.tool() == Tool::Ndi {
+            return click.then_some(Tab::Video);
         }
         if self.tool().is_util() {
             if let Some(focus) = self.utils.on_mouse(self.tool(), m) {
                 self.focus = focus;
             }
-            return;
+            return None;
         }
         if self.tool() == Tool::Media {
             match self.media.on_mouse(m) {
@@ -494,15 +502,15 @@ impl ToolsScreen {
                 Some(MediaClick::Queue) => self.focus = ToolsFocus::Queue,
                 None => {}
             }
-            return;
+            return None;
         }
-        let click = m.kind == MouseEventKind::Down(MouseButton::Left);
         if let Some(c) = self.calc_mut()
             && c.on_mouse(m)
             && click
         {
             self.focus = ToolsFocus::Form;
         }
+        None
     }
 
     /// Draws the side list and the tool. From [`FULL_COLS`] the form and the result
