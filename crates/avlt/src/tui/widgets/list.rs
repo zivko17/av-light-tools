@@ -35,14 +35,18 @@ impl ListState {
         self.offset = self.offset.min(len.saturating_sub(1));
     }
 
-    /// Moves the selection by `delta` rows, stopping at the ends.
+    /// Moves the selection by `delta` rows, stopping at the ends. With nothing selected,
+    /// moving down selects the first row and moving up the last.
     pub fn move_by(&mut self, delta: isize, len: usize) {
         if len == 0 {
             self.selected = None;
             return;
         }
-        let cur = self.selected.unwrap_or(0);
-        self.selected = Some(cur.saturating_add_signed(delta).min(len - 1));
+        self.selected = Some(match self.selected {
+            None if delta < 0 => len - 1,
+            None => 0,
+            Some(cur) => cur.saturating_add_signed(delta).min(len - 1),
+        });
     }
 
     pub fn select_next(&mut self, len: usize) {

@@ -1,4 +1,5 @@
-//! The application: active tab, header, footer, size warning, help and placeholders.
+//! The application: active tab, overlays (help, quit confirmation, command palette) and
+//! event routing. The chrome around the screens is drawn by [`super::chrome`].
 //!
 //! No I/O here: [`App::handle`] turns an [`Event`] into state changes and [`Effect`]s that
 //! the main loop carries out, so every key and click is tested without a terminal.
@@ -14,16 +15,15 @@ use ratatui::crossterm::event::{
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::symbols::Marker;
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Clear, Paragraph};
+use ratatui::text::Line;
+use ratatui::widgets::Block;
 
+use super::chrome;
 use super::event::Event;
-use super::theme::{
-    AMBER, BG, BLUE, CYAN, DIM, FAINT, FG, GREEN, MAGENTA, MIN_SIZE, SEL, graph_marker, level_color,
-};
-use super::widgets::panel;
-#[cfg(test)]
-use super::widgets::{InputOutcome, TextInput};
+use super::palette::{Palette, Target};
+use super::screen::{Placeholder, Screen};
+use super::theme::{AMBER, BG, BLUE, CYAN, DIM, FG, GREEN, MAGENTA, MIN_SIZE, graph_marker};
+use super::widgets::Confirm;
 use crate::jobs::Runner;
 
 /// How long a [`Notice`] replaces the footer keys.
@@ -74,12 +74,12 @@ impl Tab {
     }
 
     /// The tab's number in the header.
-    fn number(self) -> usize {
+    pub fn number(self) -> usize {
         Tab::ALL.iter().position(|&t| t == self).unwrap_or(0) + 1
     }
 
     /// The color of the tab's area (panel titles).
-    fn color(self) -> Color {
+    pub fn color(self) -> Color {
         match self {
             Tab::Home | Tab::Network | Tab::Tools => CYAN,
             Tab::Scan => GREEN,
@@ -90,7 +90,7 @@ impl Tab {
     }
 
     /// The CLI commands that cover the tab until its screen exists.
-    fn cli_hint(self) -> &'static [&'static str] {
+    pub fn cli_hint(self) -> &'static [&'static str] {
         match self {
             Tab::Home => &["avlt --help"],
             Tab::Network => &["avlt net --help"],
@@ -105,7 +105,7 @@ impl Tab {
 }
 
 /// Something only the main loop can do (I/O, leaving the loop).
-// Copy, OpenUrl and RelaunchAdmin come from the screens and dialogs of Tasks 8-12.
+// Copy, OpenUrl and RelaunchAdmin come from the screens and dialogs of Tasks 10-12.
 #[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -138,7 +138,11 @@ pub struct App {
     runner: Runner,
     admin: bool,
     tab: Tab,
+    /// The `?` overlay is open.
     help: bool,
+    /// "Quit avlt?", asked when `q` comes while jobs run.
+    confirm_quit: Option<Confirm<Effect>>,
+    pub(crate) palette: Palette,
     /// How graphs are drawn (`[tui] graphs`, or by terminal).
     marker: Marker,
     /// Latency targets for Home (`[tui] watch`).
@@ -149,10 +153,10 @@ pub struct App {
     /// Where each tab name was drawn in the header, for clicks.
     tab_areas: Vec<(Rect, Tab)>,
     host: String,
-    /// A text field with the focus, standing in for the palette and screen fields of
-    /// Tasks 8-12.
+    /// Pretends jobs are running, to test the quit confirmation before any screen runs
+    /// jobs.
     #[cfg(test)]
-    test_input: Option<TextInput>,
+    pub(crate) test_busy: bool,
 }
 
 impl App {
@@ -163,13 +167,15 @@ impl App {
             admin,
             tab: Tab::Home,
             help: false,
+            confirm_quit: None,
+            palette: Palette::new(),
             marker: graph_marker(config.graphs, wt_session),
             watch: config.watch,
             notice: None,
             tab_areas: Vec::new(),
             host: std::env::var("COMPUTERNAME").unwrap_or_else(|_| "-".to_string()),
             #[cfg(test)]
-            test_input: None,
+            test_busy: false,
         }
     }
 
@@ -181,6 +187,35 @@ impl App {
     pub fn set_tab(&mut self, tab: Tab) {
         self.tab = tab;
         self.help = false;
+    }
+
+    /// The screen of `tab`. Every tab is a placeholder until Tasks 10-12 give it a
+    /// screen (`Tab::Scan => &self.scan`, ...).
+    fn screen_of(&self, tab: Tab) -> &dyn Screen {
+        match tab {
+            Tab::Home
+            | Tab::Network
+            | Tab::Scan
+            | Tab::System
+            | Tab::Audio
+            | Tab::Video
+            | Tab::Edid
+            | Tab::Tools => &Placeholder,
+        }
+    }
+
+    /// The active screen.
+    pub fn screen(&self) -> &dyn Screen {
+        self.screen_of(self.tab)
+    }
+
+    /// Some screen has jobs running that quitting would cut short.
+    pub fn busy(&self) -> bool {
+        #[cfg(test)]
+        if self.test_busy {
+            return true;
+        }
+        Tab::ALL.iter().any(|&t| self.screen_of(t).busy())
     }
 
     /// Shows `text` in the footer for [`NOTICE_TIME`].
@@ -201,21 +236,11 @@ impl App {
             .map(|(n, _)| n)
     }
 
-    /// A text field has the focus: then only `Esc`, `Enter` and `Ctrl+…` act globally
-    /// (`Esc`/`Enter` close or submit the field); every other key types.
+    /// A text field has the focus (the palette query, or a field of the active screen):
+    /// then only `Esc`, `Enter` and `Ctrl+…` act globally (`Esc`/`Enter` close or submit
+    /// the field); every other key types.
     pub fn text_focus(&self) -> bool {
-        // The palette (Task 8) and the screens' fields (Tasks 10-12) report their focus here.
-        #[cfg(test)]
-        if self.test_input.is_some() {
-            return true;
-        }
-        false
-    }
-
-    /// Gives the focus to a test text field.
-    #[cfg(test)]
-    pub fn focus_test_input(&mut self) {
-        self.test_input = Some(TextInput::default());
+        self.palette.is_open() || self.screen().text_focus()
     }
 
     /// Applies one event; returns what the main loop must do.
@@ -236,6 +261,8 @@ impl App {
         fx
     }
 
+    /// Keys go, in order, to: `Ctrl+C`/`Ctrl+P` (always), the palette, the quit dialog,
+    /// the help, a focused text field of the screen, the global keys, the screen.
     fn on_key(&mut self, k: KeyEvent, fx: &mut Vec<Effect>) {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -244,8 +271,19 @@ impl App {
             KeyCode::Char('p') if ctrl => return self.open_palette(),
             _ => {}
         }
+        if self.palette.is_open() {
+            if let Some(target) = self.palette.handle(k) {
+                self.go_to(target);
+            }
+            return;
+        }
+        if let Some(dialog) = &mut self.confirm_quit {
+            let answer = dialog.handle(k);
+            return self.close_quit_dialog(answer, fx);
+        }
+        // The palette took its keys above: this is a field of the screen.
         if self.text_focus() {
-            return self.text_key(k);
+            return self.screen_key(k, fx);
         }
         if ctrl || alt {
             return;
@@ -253,7 +291,7 @@ impl App {
         if self.help {
             match k.code {
                 KeyCode::Esc | KeyCode::Enter | KeyCode::Char('?') => self.help = false,
-                KeyCode::Char('q') => fx.push(Effect::Quit),
+                KeyCode::Char('q') => self.request_quit(fx),
                 _ => {}
             }
             return;
@@ -266,29 +304,78 @@ impl App {
             }
             KeyCode::Char(':') => self.open_palette(),
             KeyCode::Char('?') => self.help = true,
-            // Task 8 asks first when jobs are running.
-            KeyCode::Char('q') => fx.push(Effect::Quit),
-            // The active screen gets every other key (Tasks 9-12).
-            _ => {}
+            KeyCode::Char('q') => self.request_quit(fx),
+            _ => self.screen_key(k, fx),
         }
     }
 
-    /// `Ctrl+P` / `:`: the command palette of Task 8 opens here.
-    fn open_palette(&mut self) {}
+    /// A key for the active screen. The placeholders take none; the screens of Tasks
+    /// 10-12 get it here with a [`Cx`].
+    fn screen_key(&mut self, k: KeyEvent, fx: &mut Vec<Effect>) {
+        let _ = (k, fx);
+    }
 
-    /// A key for the field with the focus.
-    fn text_key(&mut self, k: KeyEvent) {
-        #[cfg(test)]
-        if let Some(input) = &mut self.test_input
-            && matches!(input.handle(k), InputOutcome::Submit | InputOutcome::Cancel)
-        {
-            self.test_input = None;
+    /// `q`: quits, after asking when jobs are running.
+    fn request_quit(&mut self, fx: &mut Vec<Effect>) {
+        if !self.busy() {
+            return fx.push(Effect::Quit);
         }
-        #[cfg(not(test))]
-        let _ = k;
+        self.help = false;
+        self.confirm_quit = Some(Confirm::new(
+            "Quit avlt?",
+            vec![
+                Line::styled("Jobs are still running.", Style::new().fg(FG)),
+                Line::styled("Quitting stops them.", Style::new().fg(DIM)),
+            ],
+            "Quit",
+            Effect::Quit,
+        ));
+    }
+
+    /// Applies the quit dialog's answer: closed on either, the effect on confirm.
+    fn close_quit_dialog(&mut self, answer: Option<Option<Effect>>, fx: &mut Vec<Effect>) {
+        if let Some(confirmed) = answer {
+            self.confirm_quit = None;
+            fx.extend(confirmed);
+        }
+    }
+
+    /// `Ctrl+P` / `:`: opens the palette with the screens' entries (a no-op when open).
+    fn open_palette(&mut self) {
+        if self.palette.is_open() {
+            return;
+        }
+        let entries = Tab::ALL
+            .iter()
+            .flat_map(|&t| self.screen_of(t).palette_entries())
+            .collect();
+        self.palette.set_screen_entries(entries);
+        self.help = false;
+        self.palette.open();
+    }
+
+    /// Goes where a palette entry points.
+    fn go_to(&mut self, target: Target) {
+        match target {
+            Target::Tab(tab) => self.set_tab(tab),
+            // Scan and EDID select the host / display once they exist (Tasks 10, 12).
+            Target::Host(_) => self.set_tab(Tab::Scan),
+            Target::Display(_) => self.set_tab(Tab::Edid),
+            Target::Action(action) => match action {},
+        }
     }
 
     fn on_mouse(&mut self, m: MouseEvent, fx: &mut Vec<Effect>) {
+        if self.palette.is_open() {
+            if let Some(target) = self.palette.on_mouse(m) {
+                self.go_to(target);
+            }
+            return;
+        }
+        if let Some(dialog) = &mut self.confirm_quit {
+            let answer = dialog.on_mouse(m);
+            return self.close_quit_dialog(answer, fx);
+        }
         if m.kind == MouseEventKind::Down(MouseButton::Left) {
             let at = Position::new(m.column, m.row);
             if let Some(&(_, tab)) = self.tab_areas.iter().find(|(r, _)| r.contains(at)) {
@@ -313,13 +400,13 @@ impl App {
         }
     }
 
-    /// Draws the whole screen.
+    /// Draws the whole screen, overlays last: help, quit dialog, palette.
     pub fn render(&mut self, f: &mut Frame) {
         let area = f.area();
         f.render_widget(Block::new().style(Style::new().bg(BG).fg(FG)), area);
         self.tab_areas.clear();
         if area.width < MIN_SIZE.0 || area.height < MIN_SIZE.1 {
-            return render_size_warning(f, area);
+            return chrome::render_size_warning(f, area);
         }
         let [header, _, body, footer] = Layout::vertical([
             Constraint::Length(1),
@@ -328,193 +415,20 @@ impl App {
             Constraint::Length(1),
         ])
         .areas(area);
-        self.render_header(f, header);
-        render_placeholder(f, body, self.tab);
+        self.tab_areas = chrome::render_header(f, header, self.tab, &self.host, self.admin);
+        chrome::render_placeholder(f, body, self.tab);
+        let keys = self.screen().screen_keys();
+        chrome::render_footer(f, footer, self.current_notice(), keys, self.help);
         if self.help {
-            self.render_help(f, body);
+            chrome::render_help(f, body, self.tab, self.screen().screen_keys(), self.marker);
         }
-        self.render_footer(f, footer);
-    }
-
-    fn render_header(&mut self, f: &mut Frame, area: Rect) {
-        let mut spans = vec![
-            Span::styled(" ◆ avlt ", Style::new().fg(BG).bg(CYAN).bold()),
-            Span::raw("  "),
-        ];
-        let mut x = area.x + line_width(&spans);
-        for tab in Tab::ALL {
-            let n = tab.number();
-            let start = spans.len();
-            if tab == self.tab {
-                spans.push(Span::styled(
-                    format!(" {n} {} ", tab.title()),
-                    Style::new().fg(CYAN).bg(SEL).bold(),
-                ));
-            } else {
-                spans.push(Span::styled(format!(" {n}"), Style::new().fg(CYAN)));
-                spans.push(Span::styled(
-                    format!(" {} ", tab.title()),
-                    Style::new().fg(DIM),
-                ));
-            }
-            let w = line_width(&spans[start..]);
-            self.tab_areas.push((Rect::new(x, area.y, w, 1), tab));
-            spans.push(Span::raw(" "));
-            x += w + 1;
+        if let Some(dialog) = &mut self.confirm_quit {
+            dialog.render(f, area);
         }
-        let left = line_width(&spans);
-        f.render_widget(Paragraph::new(Line::from(spans)), area);
-
-        // Right side: drop the host name, then everything, when the tabs leave no room.
-        let room = area.width.saturating_sub(left + 1);
-        let sep = || Span::styled("  ·  ", Style::new().fg(FAINT));
-        let clock = Span::styled(
-            format!("{} ", chrono::Local::now().format("%H:%M:%S")),
-            Style::new().fg(DIM),
-        );
-        let (dot, who) = if self.admin {
-            (GREEN, "Administrator")
-        } else {
-            (DIM, "Standard user")
-        };
-        let user = [
-            Span::styled("● ", Style::new().fg(dot)),
-            Span::styled(who, Style::new().fg(FG)),
-        ];
-        let full = [
-            vec![Span::styled(self.host.clone(), Style::new().fg(FG)), sep()],
-            user.to_vec(),
-            vec![sep(), clock.clone()],
-        ]
-        .concat();
-        let short = [user.to_vec(), vec![sep(), clock.clone()]].concat();
-        let right = [full, short, vec![clock]]
-            .into_iter()
-            .find(|s| line_width(s) <= room);
-        if let Some(right) = right {
-            f.render_widget(Paragraph::new(Line::from(right).right_aligned()), area);
+        if self.palette.is_open() {
+            self.palette.render(f, area);
         }
     }
-
-    fn render_footer(&self, f: &mut Frame, area: Rect) {
-        if let Some(n) = self.current_notice() {
-            let line = Line::from(vec![
-                Span::raw(" "),
-                Span::styled(n.text.clone(), Style::new().fg(level_color(n.level)).bold()),
-            ]);
-            return f.render_widget(Paragraph::new(line), area);
-        }
-        let keys: &[(&str, &str)] = if self.help {
-            &[("Esc", "close"), ("q", "quit")]
-        } else {
-            // The active screen's keys join these (Task 8: `screen_keys()`).
-            &[("1-8", "tab"), ("?", "help"), ("q", "quit")]
-        };
-        let mut spans = vec![Span::raw(" ")];
-        for (k, d) in keys {
-            spans.push(Span::styled(
-                format!(" {k} "),
-                Style::new().fg(BG).bg(DIM).bold(),
-            ));
-            spans.push(Span::styled(format!(" {d}   "), Style::new().fg(DIM)));
-        }
-        f.render_widget(Paragraph::new(Line::from(spans)), area);
-        let right = Line::from(vec![
-            Span::styled("Ctrl+P ", Style::new().fg(CYAN)),
-            Span::styled("commands ", Style::new().fg(DIM)),
-        ]);
-        f.render_widget(Paragraph::new(right.right_aligned()), area);
-    }
-
-    /// The `?` overlay with the global keys (Task 8 adds the active screen's keys).
-    fn render_help(&self, f: &mut Frame, body: Rect) {
-        let keys = [
-            ("1-8", "Switch tab (or click its name)"),
-            ("Ctrl+P  :", "Command palette"),
-            ("?", "This help"),
-            ("q", "Quit"),
-            ("Ctrl+C", "Quit, even while typing"),
-        ];
-        let mut lines: Vec<Line> = keys
-            .iter()
-            .map(|(k, d)| {
-                Line::from(vec![
-                    Span::styled(format!("{k:<12}"), Style::new().fg(CYAN).bold()),
-                    Span::styled(*d, Style::new().fg(FG)),
-                ])
-            })
-            .collect();
-        let graphs = if self.marker == Marker::Braille {
-            "braille"
-        } else {
-            "half blocks"
-        };
-        lines.push(Line::default());
-        lines.push(Line::from(vec![
-            Span::styled("Graphs: ", Style::new().fg(DIM)),
-            Span::styled(graphs, Style::new().fg(FG)),
-            Span::styled("  ([tui] graphs in avlt.toml)", Style::new().fg(DIM)),
-        ]));
-        let h = u16::try_from(lines.len())
-            .unwrap_or(u16::MAX)
-            .saturating_add(2);
-        let area = body.centered(Constraint::Length(60), Constraint::Length(h));
-        f.render_widget(Clear, area);
-        let block = panel("KEYS", CYAN, Some("Esc close")).style(Style::new().bg(BG).fg(FG));
-        let inner = block.inner(area).inner(ratatui::layout::Margin::new(1, 0));
-        f.render_widget(block, area);
-        f.render_widget(Paragraph::new(lines), inner);
-    }
-}
-
-/// Display width of some spans.
-fn line_width(spans: &[Span]) -> u16 {
-    u16::try_from(spans.iter().map(Span::width).sum::<usize>()).unwrap_or(u16::MAX)
-}
-
-/// The centered warning shown instead of the layout below [`MIN_SIZE`].
-fn render_size_warning(f: &mut Frame, area: Rect) {
-    let lines = vec![
-        Line::from(Span::styled(
-            format!("Enlarge the window ({}×{} min)", MIN_SIZE.0, MIN_SIZE.1),
-            Style::new().fg(AMBER).bold(),
-        )),
-        Line::from(Span::styled(
-            format!("Now {}×{}", area.width, area.height),
-            Style::new().fg(DIM),
-        )),
-    ];
-    let inner = area.centered_vertically(Constraint::Length(2));
-    f.render_widget(Paragraph::new(lines).centered(), inner);
-}
-
-/// The panel of a tab whose screen is not built yet: where to go meanwhile.
-fn render_placeholder(f: &mut Frame, body: Rect, tab: Tab) {
-    let mut lines = vec![
-        Line::from(Span::styled(
-            "Coming soon in the terminal UI.",
-            Style::new().fg(FG).bold(),
-        )),
-        Line::from(vec![
-            Span::styled("Use ", Style::new().fg(DIM)),
-            Span::styled("avlt gui", Style::new().fg(CYAN)),
-            Span::styled(" for now.", Style::new().fg(DIM)),
-        ]),
-        Line::default(),
-        Line::from(Span::styled("From the command line:", Style::new().fg(DIM))),
-    ];
-    lines.push(Line::from(Span::styled(
-        tab.cli_hint().join(" / "),
-        Style::new().fg(CYAN),
-    )));
-    let h = u16::try_from(lines.len())
-        .unwrap_or(u16::MAX)
-        .saturating_add(2);
-    let area = body.centered(Constraint::Length(64), Constraint::Length(h));
-    let block = panel(&tab.title().to_uppercase(), tab.color(), None);
-    let inner = block.inner(area);
-    f.render_widget(block, area);
-    f.render_widget(Paragraph::new(lines).centered(), inner);
 }
 
 #[cfg(test)]
@@ -536,6 +450,20 @@ mod tests {
         Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
     }
 
+    fn code(code: KeyCode) -> Event {
+        Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    fn ctrl_p() -> Event {
+        Event::Key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::CONTROL))
+    }
+
+    fn typed(a: &mut App, s: &str) {
+        for c in s.chars() {
+            assert!(a.handle(key(c)).is_empty(), "typing {c:?}");
+        }
+    }
+
     #[test]
     fn digits_switch_tabs() {
         let mut a = app();
@@ -546,7 +474,7 @@ mod tests {
     #[test]
     fn digits_ignored_with_text_focus() {
         let mut a = app();
-        a.focus_test_input();
+        a.handle(ctrl_p());
         assert!(a.text_focus());
         a.handle(key('3'));
         assert_eq!(a.tab(), Tab::Home);
@@ -563,7 +491,7 @@ mod tests {
         let ctrl_c = || Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
         let mut a = app();
         assert_eq!(a.handle(ctrl_c()), vec![Effect::Quit]);
-        a.focus_test_input();
+        a.handle(ctrl_p());
         assert_eq!(a.handle(ctrl_c()), vec![Effect::Quit]);
     }
 
@@ -605,6 +533,17 @@ mod tests {
         println!("{}", draw(&mut a, 170, 48));
         a.handle(key('?'));
         println!("{}", draw(&mut a, 100, 30));
+        a.handle(code(KeyCode::Esc));
+        a.test_busy = true;
+        a.handle(key('q'));
+        println!("{}", draw(&mut a, 170, 48));
+        a.handle(code(KeyCode::Esc));
+        a.handle(ctrl_p());
+        typed(&mut a, "sub");
+        println!("{}", draw(&mut a, 170, 48));
+        a.handle(code(KeyCode::Esc));
+        a.handle(ctrl_p());
+        println!("{}", draw(&mut a, 100, 30));
     }
 
     #[test]
@@ -643,6 +582,159 @@ mod tests {
     }
 
     #[test]
+    fn palette_typing_q_does_not_quit() {
+        let mut a = app();
+        a.handle(ctrl_p());
+        assert!(a.handle(key('q')).is_empty());
+        assert_eq!(a.palette.query(), "q");
+        assert!(a.palette.is_open());
+    }
+
+    #[test]
+    fn colon_opens_palette() {
+        let mut a = app();
+        a.handle(key(':'));
+        assert!(a.palette.is_open());
+        assert!(draw(&mut a, 170, 48).contains("COMMANDS"));
+        a.handle(code(KeyCode::Esc));
+        assert!(!a.palette.is_open());
+        assert!(!a.text_focus());
+    }
+
+    #[test]
+    fn palette_enter_navigates() {
+        let mut a = app();
+        a.handle(ctrl_p());
+        typed(&mut a, "edid");
+        assert!(a.handle(code(KeyCode::Enter)).is_empty());
+        assert_eq!(a.tab(), Tab::Edid);
+        assert!(!a.palette.is_open());
+        assert!(!a.text_focus());
+    }
+
+    #[test]
+    fn palette_recent() {
+        let mut a = app();
+        let mut ran = Vec::new();
+        for q in ["edid", "net"] {
+            a.handle(ctrl_p());
+            typed(&mut a, q);
+            ran.push(a.palette.selected().unwrap().title.clone());
+            a.handle(code(KeyCode::Enter));
+        }
+        assert_eq!(a.tab(), Tab::Network);
+        a.handle(ctrl_p());
+        let s = draw(&mut a, 170, 48);
+        let recent = s
+            .lines()
+            .find(|l| l.contains("Recent"))
+            .unwrap_or_else(|| panic!("no Recent line in\n{s}"));
+        let want = format!("Recent  {} · {}", ran[1], ran[0]);
+        assert!(recent.contains(&want), "want {want:?} in {recent}");
+        // The recent entries also lead the list.
+        assert_eq!(a.palette.selected().unwrap().title, ran[1]);
+    }
+
+    #[test]
+    fn palette_click_runs_entry() {
+        let mut a = app();
+        a.handle(ctrl_p());
+        typed(&mut a, "tools");
+        let s = draw(&mut a, 170, 48);
+        let (y, line) = s
+            .lines()
+            .enumerate()
+            .find(|(_, l)| l.contains("▌"))
+            .unwrap();
+        let x = line[..line.find("Tools").unwrap()].chars().count();
+        let click = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: u16::try_from(x).unwrap(),
+            row: u16::try_from(y).unwrap(),
+            modifiers: KeyModifiers::NONE,
+        };
+        a.handle(Event::Mouse(click));
+        assert_eq!(a.tab(), Tab::Tools);
+        assert!(!a.palette.is_open());
+    }
+
+    #[test]
+    fn quit_asks_when_busy() {
+        let mut a = app();
+        a.test_busy = true;
+        assert!(a.handle(key('q')).is_empty());
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("Quit avlt?"), "{s}");
+        // Cancel by default.
+        assert!(a.handle(code(KeyCode::Enter)).is_empty());
+        assert!(!draw(&mut a, 170, 48).contains("Quit avlt?"));
+        a.handle(key('q'));
+        assert!(a.handle(key('3')).is_empty(), "the dialog takes the keys");
+        assert_eq!(a.tab(), Tab::Home);
+        assert_eq!(a.handle(key('y')), vec![Effect::Quit]);
+        // From the help overlay too.
+        let mut a = app();
+        a.test_busy = true;
+        a.handle(key('?'));
+        assert!(a.handle(key('q')).is_empty());
+        assert!(draw(&mut a, 170, 48).contains("Quit avlt?"));
+    }
+
+    #[test]
+    fn dialogs_fit_small_terminal() {
+        let mut a = app();
+        a.test_busy = true;
+        a.handle(key('q'));
+        a.handle(ctrl_p());
+        assert!(a.palette.is_open());
+        let s = draw(&mut a, 100, 30);
+        assert!(s.contains("COMMANDS"), "{s}");
+        a.handle(code(KeyCode::Esc));
+        let s = draw(&mut a, 100, 30);
+        assert!(s.contains("Quit avlt?"), "{s}");
+    }
+
+    #[test]
+    fn help_overlay() {
+        let mut a = app();
+        a.handle(key('?'));
+        let s = draw(&mut a, 170, 48);
+        assert!(
+            s.lines()
+                .any(|l| l.contains("Ctrl+P") && l.contains("Command palette")),
+            "{s}"
+        );
+        let keys = a.screen().screen_keys();
+        assert!(!keys.is_empty());
+        for (k, d) in keys {
+            assert!(
+                s.contains(&format!("{k:<12}{d}")),
+                "missing {k} {d} in\n{s}"
+            );
+        }
+        let footer = s.lines().last().unwrap();
+        assert!(
+            footer.contains(" Esc ") && !footer.contains(" ? "),
+            "{footer}"
+        );
+        a.handle(code(KeyCode::Esc));
+        assert!(!draw(&mut a, 170, 48).contains("Command palette"));
+    }
+
+    #[test]
+    fn footer_shows_screen_keys() {
+        let mut a = app();
+        let s = draw(&mut a, 170, 48);
+        let last = s.lines().last().unwrap();
+        for (k, d) in a.screen().screen_keys() {
+            assert!(
+                last.contains(&format!(" {k} ")) && last.contains(d),
+                "{last}"
+            );
+        }
+    }
+
+    #[test]
     fn tab_digits() {
         assert_eq!(Tab::from_digit('1'), Some(Tab::Home));
         assert_eq!(Tab::from_digit('8'), Some(Tab::Tools));
@@ -663,6 +755,18 @@ mod tests {
         }
         a.handle(key('?'));
         for (w, h) in [(100, 30), (140, 40), (170, 48), (200, 60)] {
+            draw(&mut a, w, h);
+        }
+        a.handle(code(KeyCode::Esc));
+        a.handle(ctrl_p());
+        for (w, h) in [
+            (40, 10),
+            (99, 29),
+            (100, 30),
+            (140, 40),
+            (170, 48),
+            (200, 60),
+        ] {
             draw(&mut a, w, h);
         }
     }

@@ -4,7 +4,10 @@
 //! calls run on the [`Runner`]; the UI thread never waits on them.
 
 pub mod app;
+mod chrome;
 pub mod event;
+pub mod palette;
+pub mod screen;
 pub mod theme;
 pub mod widgets;
 

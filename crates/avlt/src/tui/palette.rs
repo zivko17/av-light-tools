@@ -1,0 +1,624 @@
+//! The command palette (`Ctrl+P` / `:`): fuzzy search over tabs, CLI commands and what the
+//! screens offer (hosts, displays, actions).
+
+use std::net::Ipv4Addr;
+
+use clap::CommandFactory;
+use ratatui::Frame;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::layout::{Margin, Position, Rect};
+use ratatui::style::{Color, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
+
+use super::app::Tab;
+use super::theme::{AMBER, BG, BLUE, BORDER, CYAN, DIM, FAINT, FG, GREEN, MAGENTA, RAISED, SEL};
+use super::widgets::{InputOutcome, ListState, TextInput};
+
+/// Size of the palette box (less when the screen is smaller).
+const SIZE: (u16, u16) = (84, 18);
+/// How many executed entries "Recent" keeps.
+const RECENT: usize = 5;
+/// Width of the group and title columns.
+const GROUP_W: usize = 9;
+const TITLE_W: usize = 25;
+
+/// Something a screen does from the palette. Grows with the screens: `Scan` (Task 9),
+/// `Kill`, `Cleanup`, `Reports` (Task 11), `ExportEdid` (Task 12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {}
+
+/// Where an entry takes the user.
+// Host, Display and Action entries come from the screens of Tasks 10-12.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Tab(Tab),
+    /// A scanned host: Scan with it selected.
+    Host(Ipv4Addr),
+    /// A display by index: EDID with it selected.
+    Display(usize),
+    Action(Action),
+}
+
+/// One line of the palette.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Short group name in the first column (`tab`, `calc`, `net`, `scan`...).
+    pub group: &'static str,
+    /// What the search matches.
+    pub title: String,
+    pub detail: String,
+    pub target: Target,
+}
+
+/// Scores how well `query` matches `text`, ignoring case; `None` unless every char of
+/// `query` appears in `text` in order. Each matched char is worth 10, plus 15 when it
+/// follows the previous match and 20 when it starts a word (start of text, or after a
+/// space, `-` or `/`); every text char skipped before or between matches costs 1. The
+/// best-scoring alignment wins. Also returns the matched char indices, for highlighting.
+pub fn fuzzy_score(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
+    let lower = |c: char| c.to_lowercase().next().unwrap_or(c);
+    let q: Vec<char> = query.chars().map(lower).collect();
+    if q.is_empty() {
+        return Some((0, Vec::new()));
+    }
+    let raw: Vec<char> = text.chars().collect();
+    let t: Vec<char> = raw.iter().copied().map(lower).collect();
+    let (n, m) = (q.len(), t.len());
+    if n > m {
+        return None;
+    }
+    let word_start = |j: usize| j == 0 || matches!(raw[j - 1], ' ' | '-' | '/');
+    let gap = |skipped: usize| i32::try_from(skipped).unwrap_or(i32::MAX / 4);
+    let bonus = |j: usize| 10 + if word_start(j) { 20 } else { 0 };
+
+    // best[i][j]: the best score with q[..=i] matched and q[i] at t[j]; from[i][j]: where
+    // q[i - 1] was then.
+    let mut best = vec![vec![None::<i32>; m]; n];
+    let mut from = vec![vec![0usize; m]; n];
+    for j in 0..m {
+        if t[j] == q[0] {
+            best[0][j] = Some(bonus(j) - gap(j));
+        }
+    }
+    for i in 1..n {
+        for j in i..m {
+            if t[j] != q[i] {
+                continue;
+            }
+            let mut top: Option<(i32, usize)> = None;
+            for (k, prev) in best[i - 1].iter().enumerate().take(j).skip(i - 1) {
+                let Some(prev) = *prev else {
+                    continue;
+                };
+                let contiguous = if k + 1 == j { 15 } else { 0 };
+                let s = prev + bonus(j) + contiguous - gap(j - k - 1);
+                if top.is_none_or(|(b, _)| s > b) {
+                    top = Some((s, k));
+                }
+            }
+            if let Some((s, k)) = top {
+                best[i][j] = Some(s);
+                from[i][j] = k;
+            }
+        }
+    }
+    let mut end: Option<(i32, usize)> = None;
+    for (j, s) in best[n - 1].iter().enumerate() {
+        if let Some(s) = *s
+            && end.is_none_or(|(b, _)| s > b)
+        {
+            end = Some((s, j));
+        }
+    }
+    let (score, mut j) = end?;
+    let mut idx = vec![j; n];
+    for i in (1..n).rev() {
+        j = from[i][j];
+        idx[i - 1] = j;
+    }
+    Some((score, idx))
+}
+
+/// The tab that covers a CLI group, and the group's name as a static string.
+fn cli_group(name: &str) -> Option<(&'static str, Tab)> {
+    Some(match name {
+        "calc" => ("calc", Tab::Tools),
+        "media" => ("media", Tab::Tools),
+        "util" => ("util", Tab::Tools),
+        "net" => ("net", Tab::Network),
+        "sys" => ("sys", Tab::System),
+        "edid" => ("edid", Tab::Edid),
+        "ndi" => ("ndi", Tab::Video),
+        _ => return None,
+    })
+}
+
+/// One entry per tab, then one per CLI subcommand with its clap `about`.
+fn base_entries() -> Vec<Entry> {
+    let mut entries: Vec<Entry> = Tab::ALL
+        .iter()
+        .map(|&tab| Entry {
+            group: "tab",
+            title: tab.title().to_string(),
+            detail: format!("Go to tab {}", tab.number()),
+            target: Target::Tab(tab),
+        })
+        .collect();
+    let cli = crate::cli::Cli::command();
+    for group in cli.get_subcommands() {
+        let Some((name, tab)) = cli_group(group.get_name()) else {
+            continue;
+        };
+        for sub in group.get_subcommands() {
+            if sub.is_hide_set() || sub.get_name() == "help" {
+                continue;
+            }
+            entries.push(Entry {
+                group: name,
+                title: format!("{name} {}", sub.get_name()),
+                detail: sub.get_about().map(ToString::to_string).unwrap_or_default(),
+                target: Target::Tab(tab),
+            });
+        }
+    }
+    entries
+}
+
+/// The color of a group name.
+fn group_color(group: &str) -> Color {
+    match group {
+        "calc" | "media" | "audio" => MAGENTA,
+        "sys" => BLUE,
+        "edid" | "ndi" | "video" => AMBER,
+        "scan" => GREEN,
+        _ => CYAN,
+    }
+}
+
+/// A match: the entry (index into `Palette::items`) and the title chars to highlight.
+#[derive(Debug, Clone)]
+struct Hit {
+    item: usize,
+    highlight: Vec<usize>,
+}
+
+/// The palette: closed until [`Palette::open`]; while open it takes every key.
+pub struct Palette {
+    open: bool,
+    input: TextInput,
+    /// Tabs and CLI commands, built once.
+    pub(crate) base: Vec<Entry>,
+    /// What the screens offered at the last open.
+    screen: Vec<Entry>,
+    /// `base` and `screen` together while open.
+    items: Vec<Entry>,
+    hits: Vec<Hit>,
+    list: ListState,
+    /// The last executed entries, newest first (memory only).
+    recent: Vec<Entry>,
+    /// Where the box and each visible hit were drawn, for clicks.
+    area: Rect,
+    rows: Vec<(Rect, usize)>,
+}
+
+impl Default for Palette {
+    fn default() -> Palette {
+        Palette::new()
+    }
+}
+
+impl Palette {
+    pub fn new() -> Palette {
+        Palette {
+            open: false,
+            input: TextInput::default(),
+            base: base_entries(),
+            screen: Vec::new(),
+            items: Vec::new(),
+            hits: Vec::new(),
+            list: ListState::default(),
+            recent: Vec::new(),
+            area: Rect::default(),
+            rows: Vec::new(),
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn query(&self) -> &str {
+        self.input.value()
+    }
+
+    /// Sets the screens' entries (hosts, displays, actions) for the next [`Palette::open`].
+    pub fn set_screen_entries(&mut self, entries: Vec<Entry>) {
+        self.screen = entries;
+    }
+
+    /// Opens with an empty query.
+    pub fn open(&mut self) {
+        self.open = true;
+        self.input.clear();
+        self.items = self.base.iter().chain(&self.screen).cloned().collect();
+        self.refilter();
+    }
+
+    pub fn close(&mut self) {
+        self.open = false;
+        self.rows.clear();
+    }
+
+    /// The selected entry.
+    pub fn selected(&self) -> Option<&Entry> {
+        let hit = self.hits.get(self.list.selected()?)?;
+        self.items.get(hit.item)
+    }
+
+    /// Recomputes the hits for the query: by score, ties in index order. An empty query
+    /// lists the recent entries first, then the rest.
+    fn refilter(&mut self) {
+        let query = self.input.value();
+        self.hits = if query.is_empty() {
+            let recent = self
+                .recent
+                .iter()
+                .filter_map(|r| self.items.iter().position(|e| e == r));
+            let mut order: Vec<usize> = recent.collect();
+            let rest: Vec<usize> = (0..self.items.len())
+                .filter(|i| !order.contains(i))
+                .collect();
+            order.extend(rest);
+            order
+                .into_iter()
+                .map(|item| Hit {
+                    item,
+                    highlight: Vec::new(),
+                })
+                .collect()
+        } else {
+            let mut scored: Vec<(i32, Hit)> = self
+                .items
+                .iter()
+                .enumerate()
+                .filter_map(|(item, e)| {
+                    let (score, highlight) = fuzzy_score(query, &e.title)
+                        // A match in the detail only counts for half, with nothing to
+                        // highlight in the title.
+                        .or_else(|| fuzzy_score(query, &e.detail).map(|(s, _)| (s / 2, vec![])))?;
+                    Some((score, Hit { item, highlight }))
+                })
+                .collect();
+            scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+            scored.into_iter().map(|(_, hit)| hit).collect()
+        };
+        self.list = ListState::default();
+        self.list.clamp(self.hits.len());
+    }
+
+    /// Runs the selected entry: remembers it in "Recent", closes and returns its target.
+    fn run_selected(&mut self) -> Option<Target> {
+        let entry = self.selected()?.clone();
+        self.recent.retain(|e| e != &entry);
+        self.recent.insert(0, entry.clone());
+        self.recent.truncate(RECENT);
+        self.close();
+        Some(entry.target)
+    }
+
+    /// Applies a key; returns the target to go to when an entry runs (`Enter`).
+    pub fn handle(&mut self, key: KeyEvent) -> Option<Target> {
+        let len = self.hits.len();
+        match key.code {
+            KeyCode::Esc => self.close(),
+            KeyCode::Enter => return self.run_selected(),
+            KeyCode::Up => self.list.select_prev(len),
+            KeyCode::Down => self.list.select_next(len),
+            KeyCode::PageUp => self.list.select_page(len, self.page(), false),
+            KeyCode::PageDown => self.list.select_page(len, self.page(), true),
+            _ => {
+                if self.input.handle(key) == InputOutcome::Changed {
+                    self.refilter();
+                }
+            }
+        }
+        None
+    }
+
+    /// Rows visible at the last draw (at least one).
+    fn page(&self) -> usize {
+        self.rows.len().max(1)
+    }
+
+    /// A click: runs the entry under it; outside the box, closes. The wheel moves the
+    /// selection.
+    pub fn on_mouse(&mut self, m: MouseEvent) -> Option<Target> {
+        let at = Position::new(m.column, m.row);
+        match m.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                if let Some(&(_, hit)) = self.rows.iter().find(|(r, _)| r.contains(at)) {
+                    self.list.select(Some(hit));
+                    return self.run_selected();
+                }
+                if !self.area.contains(at) {
+                    self.close();
+                }
+            }
+            MouseEventKind::ScrollUp => self.list.select_prev(self.hits.len()),
+            MouseEventKind::ScrollDown => self.list.select_next(self.hits.len()),
+            _ => {}
+        }
+        None
+    }
+
+    /// Dims what is below and draws the box over `area` (the whole screen).
+    pub fn render(&mut self, f: &mut Frame, area: Rect) {
+        dim(f, area);
+        let (w, h) = (SIZE.0.min(area.width), SIZE.1.min(area.height));
+        let x = area.x + (area.width - w) / 2;
+        let y = area.y + (area.height - h) / 3;
+        let boxed = Rect::new(x, y, w, h);
+        self.area = boxed;
+        self.rows.clear();
+        f.render_widget(Clear, boxed);
+        let block = Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(Style::new().fg(CYAN))
+            .style(Style::new().bg(RAISED).fg(FG))
+            .title(Line::from(Span::styled(
+                " COMMANDS ",
+                Style::new().fg(CYAN).bold(),
+            )))
+            .title_bottom(
+                Line::from(Span::styled(
+                    " ↑↓ choose · ⏎ run · Esc close ",
+                    Style::new().fg(DIM),
+                ))
+                .right_aligned(),
+            );
+        let inner = block.inner(boxed).inner(Margin::new(2, 1));
+        f.render_widget(block, boxed);
+        if inner.width < 3 || inner.height == 0 {
+            return;
+        }
+
+        // The query.
+        let prompt = Rect::new(inner.x, inner.y, 2, 1);
+        f.render_widget(
+            Paragraph::new(Span::styled("› ", Style::new().fg(CYAN).bold())),
+            prompt,
+        );
+        let field = Rect::new(inner.x + 2, inner.y, inner.width - 2, 1);
+        self.input.render(f, field, true);
+        let mut top = inner.y + 1;
+        let mut bottom = inner.bottom();
+
+        if top < bottom {
+            f.render_widget(
+                Paragraph::new(Span::styled(
+                    "─".repeat(usize::from(inner.width)),
+                    Style::new().fg(BORDER),
+                )),
+                Rect::new(inner.x, top, inner.width, 1),
+            );
+            top += 1;
+        }
+
+        // "Recent" on the last line, with an empty query.
+        if self.input.value().is_empty() && !self.recent.is_empty() && top < bottom {
+            bottom -= 1;
+            let titles: Vec<&str> = self.recent.iter().map(|e| e.title.as_str()).collect();
+            f.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled("Recent  ", Style::new().fg(FAINT)),
+                    Span::styled(titles.join(" · "), Style::new().fg(DIM)),
+                ])),
+                Rect::new(inner.x, bottom, inner.width, 1),
+            );
+        }
+
+        let room = bottom.saturating_sub(top);
+        if self.hits.is_empty() {
+            if room > 0 {
+                f.render_widget(
+                    Paragraph::new(Span::styled("No matches", Style::new().fg(DIM))),
+                    Rect::new(inner.x, top, inner.width, 1),
+                );
+            }
+            return;
+        }
+        // A blank line between entries, as in the mockup, when there is room for it.
+        let step: u16 = if room >= 4 { 2 } else { 1 };
+        let visible = usize::from(room.div_ceil(step));
+        if visible == 0 {
+            return;
+        }
+        self.list.scroll_into_view(visible);
+        let selected = self.list.selected();
+        let shown = self
+            .hits
+            .iter()
+            .enumerate()
+            .skip(self.list.offset())
+            .take(visible);
+        for (row, (i, hit)) in (0u16..).zip(shown) {
+            let Some(entry) = self.items.get(hit.item) else {
+                continue;
+            };
+            let r = Rect::new(inner.x, top + row * step, inner.width, 1);
+            let sel = selected == Some(i);
+            if sel {
+                f.render_widget(Block::new().style(Style::new().bg(SEL)), r);
+            }
+            f.render_widget(Paragraph::new(entry_line(entry, &hit.highlight, sel)), r);
+            self.rows.push((r, i));
+        }
+    }
+}
+
+/// One entry: marker, group, title (matches highlighted), detail.
+fn entry_line(e: &Entry, highlight: &[usize], selected: bool) -> Line<'static> {
+    let mut spans = vec![
+        if selected {
+            Span::styled("▌ ", Style::new().fg(CYAN))
+        } else {
+            Span::raw("  ")
+        },
+        Span::styled(
+            format!("{:<GROUP_W$}", e.group),
+            Style::new().fg(group_color(e.group)),
+        ),
+    ];
+    let title = Style::new().fg(FG);
+    let hl = Style::new().fg(CYAN).bold();
+    // Runs of highlighted and plain chars.
+    let mut run = String::new();
+    let mut run_hl = false;
+    for (i, c) in e.title.chars().enumerate() {
+        let is_hl = highlight.contains(&i);
+        if is_hl != run_hl && !run.is_empty() {
+            let style = if run_hl { hl } else { title };
+            spans.push(Span::styled(std::mem::take(&mut run), style));
+        }
+        run_hl = is_hl;
+        run.push(c);
+    }
+    if !run.is_empty() {
+        spans.push(Span::styled(run, if run_hl { hl } else { title }));
+    }
+    let len = e.title.chars().count();
+    spans.push(Span::raw(" ".repeat(TITLE_W.saturating_sub(len).max(1))));
+    spans.push(Span::styled(e.detail.clone(), Style::new().fg(DIM)));
+    Line::from(spans)
+}
+
+/// Dims everything already drawn in `area`: RGB colors to a quarter, others to [`FAINT`],
+/// selection backgrounds to the plain background.
+fn dim(f: &mut Frame, area: Rect) {
+    let buf = f.buffer_mut();
+    let area = area.intersection(buf.area);
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buf[(x, y)];
+            cell.fg = match cell.fg {
+                Color::Rgb(r, g, b) => Color::Rgb(r / 4, g / 4, b / 4),
+                _ => FAINT,
+            };
+            if cell.bg == SEL {
+                cell.bg = BG;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn typed(p: &mut Palette, s: &str) {
+        for c in s.chars() {
+            assert_eq!(p.handle(key(KeyCode::Char(c))), None);
+        }
+    }
+
+    #[test]
+    fn fuzzy_prefers_word_start() {
+        let (word, _) = fuzzy_score("led", "calc ledwall").unwrap();
+        let (inner, _) = fuzzy_score("led", "calc cabled").unwrap();
+        assert!(word > inner, "{word} <= {inner}");
+    }
+
+    #[test]
+    fn fuzzy_requires_order() {
+        assert_eq!(fuzzy_score("lde", "led"), None);
+    }
+
+    #[test]
+    fn fuzzy_indices() {
+        assert_eq!(fuzzy_score("sub", "calc subnet").unwrap().1, vec![5, 6, 7]);
+    }
+
+    #[test]
+    fn fuzzy_ignores_case_and_scores() {
+        // S: 10 + 20 (word start); u, b: 10 + 15 each; skipped "calc " = -5.
+        assert_eq!(fuzzy_score("SUB", "calc subnet"), Some((75, vec![5, 6, 7])));
+        assert_eq!(fuzzy_score("", "x"), Some((0, vec![])));
+        // A word start after `-` beats an earlier mid-word match.
+        assert_eq!(fuzzy_score("a", "xa-a").unwrap().1, vec![3]);
+    }
+
+    #[test]
+    fn palette_lists_cli_commands() {
+        let mut p = Palette::new();
+        p.open();
+        typed(&mut p, "subnet");
+        let e = p.selected().unwrap();
+        assert_eq!(e.title, "calc subnet");
+        assert_eq!(e.detail, "IPv4 subnet calculator (CIDR)");
+        assert_eq!(e.group, "calc");
+        assert_eq!(e.target, Target::Tab(Tab::Tools));
+    }
+
+    #[test]
+    fn cli_groups_map_to_tabs() {
+        let p = Palette::new();
+        let tab_of = |title: &str| p.base.iter().find(|e| e.title == title).map(|e| e.target);
+        assert_eq!(tab_of("net scan"), Some(Target::Tab(Tab::Network)));
+        assert_eq!(tab_of("sys top"), Some(Target::Tab(Tab::System)));
+        assert_eq!(tab_of("edid info"), Some(Target::Tab(Tab::Edid)));
+        assert_eq!(tab_of("EDID"), Some(Target::Tab(Tab::Edid)));
+        assert!(p.base.iter().all(|e| !e.title.starts_with("gui")));
+        for tab in Tab::ALL {
+            assert!(
+                p.base
+                    .iter()
+                    .any(|e| e.target == Target::Tab(tab) && e.title == tab.title())
+            );
+        }
+    }
+
+    #[test]
+    fn palette_keys() {
+        let mut p = Palette::new();
+        p.open();
+        assert!(p.is_open());
+        typed(&mut p, "zzzzqqq");
+        assert!(p.selected().is_none());
+        assert_eq!(p.handle(key(KeyCode::Enter)), None);
+        assert!(p.is_open(), "Enter with no match keeps it open");
+        assert_eq!(p.handle(key(KeyCode::Esc)), None);
+        assert!(!p.is_open());
+        p.open();
+        assert_eq!(p.query(), "", "opens empty");
+        p.handle(key(KeyCode::Down));
+        assert_eq!(p.selected().map(|e| e.title.as_str()), Some("Network"));
+        p.handle(key(KeyCode::Up));
+        p.handle(key(KeyCode::Up));
+        assert_eq!(p.selected().map(|e| e.title.as_str()), Some("Home"));
+    }
+
+    #[test]
+    fn screen_entries_join_the_index() {
+        let mut p = Palette::new();
+        p.set_screen_entries(vec![Entry {
+            group: "scan",
+            title: "nova-mctrl  192.168.1.40".into(),
+            detail: "NovaStar".into(),
+            target: Target::Host(std::net::Ipv4Addr::new(192, 168, 1, 40)),
+        }]);
+        p.open();
+        typed(&mut p, "nova");
+        assert_eq!(
+            p.handle(key(KeyCode::Enter)),
+            Some(Target::Host(std::net::Ipv4Addr::new(192, 168, 1, 40)))
+        );
+    }
+}

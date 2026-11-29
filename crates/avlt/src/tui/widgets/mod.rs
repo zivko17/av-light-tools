@@ -3,12 +3,14 @@
 #![allow(dead_code, unused_imports)]
 
 mod bar;
+mod dialog;
 mod history;
 mod input;
 mod list;
 mod panel;
 
 pub use bar::bar;
+pub use dialog::Confirm;
 pub use history::History;
 pub use input::{InputOutcome, TextInput};
 pub use list::ListState;
@@ -75,6 +77,29 @@ mod tests {
         assert_eq!(l.row_at(body, 8, 10), Some(9));
         assert_eq!(l.row_at(body, 4, 10), None);
         assert_eq!(l.row_at(body, 9, 10), None);
+    }
+
+    #[test]
+    fn list_move_without_selection() {
+        let mut l = ListState::default();
+        l.select_next(5);
+        assert_eq!(
+            l.selected(),
+            Some(0),
+            "forward from nothing selects the first row"
+        );
+        let mut l = ListState::default();
+        l.select_prev(5);
+        assert_eq!(
+            l.selected(),
+            Some(4),
+            "backward from nothing selects the last row"
+        );
+        let mut l = ListState::default();
+        l.select_page(5, 3, true);
+        assert_eq!(l.selected(), Some(0));
+        l.select_next(0);
+        assert_eq!(l.selected(), None);
     }
 
     fn key(code: KeyCode) -> KeyEvent {

@@ -29,6 +29,8 @@ pub const RED: Color = Color::Rgb(0xF6, 0x66, 0x66);
 pub const MAGENTA: Color = Color::Rgb(0xC8, 0x84, 0xF4);
 /// System.
 pub const BLUE: Color = Color::Rgb(0x68, 0x9C, 0xFC);
+/// Background of the boxes drawn over a screen (palette, dialogs).
+pub const RAISED: Color = Color::Rgb(0x12, 0x16, 0x1E);
 /// Selection background.
 pub const SEL: Color = Color::Rgb(0x14, 0x30, 0x3C);
 
