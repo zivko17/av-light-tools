@@ -41,7 +41,8 @@ avlt net info --json              # every command can print JSON instead of text
   below) in a console window, and so does `avlt` with no arguments from a
   terminal (with stdout redirected it prints the help instead); `avlt tui` does
   the same explicitly (`avlt gui`, the name of an older interface, is a hidden
-  alias that also opens the terminal UI, so old shortcuts keep working). Always pass a subcommand in scheduled tasks and shortcuts, e.g.
+  alias that also opens the terminal UI, so old shortcuts keep working). Always
+  pass a subcommand in scheduled tasks and shortcuts, e.g.
   `avlt.exe net scan --json`: with no console there is no terminal to draw in.
 - **Output.** Colors only when stdout is a terminal; redirected output is plain
   text. `--json` prints the result as JSON.
@@ -126,7 +127,7 @@ Main keys of the screens (the footer always shows the ones that apply):
 |--------|------|
 | Network | `←` `→` pane, `↑` `↓` adapter, `a` edit ping targets, `d` remove, `Space` pause, `e` edit a form, `Enter` run, `s` scan common ports, `o` sort and `/` filter connections, `R` restart adapter, `F` flush DNS |
 | Scan | `s` scan, `R` range, `/` filter, `o` sort, `p` pause ping, `t` scan ports, `w` open web page, `c`/`C` copy IP / MAC |
-| System | `k` close process, `o` sort, `/` filter, `i` reports, `x` cleanup, `a` audio services |
+| System | `k` close process, `o` sort, `/` filter, `i` reports, `x` cleanup, `a` audio services, `m` display mode (opens Video) |
 | Audio | `Tab` outputs / inputs / services, `Enter` restart the selected service, `c` copy name |
 | Video | `m` display mode, `Tab` focus, `←` `→` NDI pane, `Enter` run check or launch |
 | EDID | `d` compare, `e` export `.bin`, `o` open `.bin`, `h` hex, `c` copy report |
@@ -427,10 +428,11 @@ that specific observation.
 ### Resolume / hotkeys
 `.ahk` and `.bat` helpers for Resolume Arena and common shortcuts.
 
-## GUI companions (C#, .NET 8)
+## Legacy GUI apps (C#, .NET 8)
 
-Two small WinForms apps that cover the same ground with a mouse, for when a
-console isn't practical. Source only — build them with `dotnet build`:
+Two older WinForms apps, kept as source only: the terminal UI of `avlt` now
+covers the same ground (mouse included) and supersedes them. They are not
+built or shipped; `dotnet build` still builds them:
 
 | Project | What it is |
 |---------|------------|
