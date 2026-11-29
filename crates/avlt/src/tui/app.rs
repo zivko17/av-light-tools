@@ -132,7 +132,8 @@ pub struct App {
     tab: Tab,
     /// The `?` overlay is open.
     help: bool,
-    /// "Quit avlt?", asked when `q` comes while jobs run.
+    /// "Quit avlt?" (or "Relaunch as administrator?"), asked when `q` (or a relaunch)
+    /// comes while jobs run.
     confirm_quit: Option<Confirm<Effect>>,
     pub(crate) palette: Palette,
     /// How graphs are drawn (`[tui] graphs`, or by terminal).
@@ -548,9 +549,16 @@ impl App {
         }
     }
 
-    /// Takes a screen's effects and shows its notice.
+    /// Takes a screen's effects and shows its notice. A relaunch as administrator ends
+    /// this process: while jobs run it asks first, as `q` does.
     fn finish(&mut self, effects: Vec<Effect>, notice: Option<Notice>, fx: &mut Vec<Effect>) {
-        fx.extend(effects);
+        for effect in effects {
+            if effect == Effect::RelaunchAdmin && self.busy() {
+                self.ask_relaunch();
+            } else {
+                fx.push(effect);
+            }
+        }
         if let Some(n) = notice {
             self.notice = Some((n, Instant::now()));
         }
@@ -570,6 +578,21 @@ impl App {
             ],
             "Quit",
             Effect::Quit,
+        ));
+    }
+
+    /// "Relaunch as administrator?" while jobs run: confirming relaunches (and quits).
+    fn ask_relaunch(&mut self) {
+        self.help = false;
+        self.confirm_quit = Some(Confirm::new(
+            "Relaunch as administrator?",
+            vec![
+                Line::styled("Jobs are still running.", Style::new().fg(FG)),
+                Line::styled("Relaunch as administrator anyway?", Style::new().fg(FG)),
+                Line::styled("Relaunching stops them.", Style::new().fg(DIM)),
+            ],
+            "Relaunch",
+            Effect::RelaunchAdmin,
         ));
     }
 
@@ -1720,6 +1743,34 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         a.handle(key('?'));
         assert!(a.handle(key('q')).is_empty());
         assert!(draw(&mut a, 170, 48).contains("Quit avlt?"));
+    }
+
+    /// A screen's "Relaunch as administrator" goes straight out when idle; while jobs run
+    /// it asks first, and only confirming relaunches.
+    #[test]
+    fn relaunch_asks_when_busy() {
+        let mut a = app();
+        let mut fx = Vec::new();
+        a.finish(vec![Effect::RelaunchAdmin], None, &mut fx);
+        assert_eq!(fx, vec![Effect::RelaunchAdmin]);
+
+        a.test_busy = true;
+        let mut fx = Vec::new();
+        a.finish(vec![Effect::RelaunchAdmin], None, &mut fx);
+        assert!(fx.is_empty(), "asks first");
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("Relaunch as administrator anyway?"), "{s}");
+        assert!(s.contains("Jobs are still running."), "{s}");
+        // Cancel by default; Esc cancels.
+        assert!(a.handle(code(KeyCode::Enter)).is_empty());
+        assert!(!draw(&mut a, 170, 48).contains("anyway?"));
+        a.finish(vec![Effect::RelaunchAdmin], None, &mut Vec::new());
+        draw(&mut a, 170, 48);
+        assert!(a.handle(code(KeyCode::Esc)).is_empty());
+        a.finish(vec![Effect::RelaunchAdmin], None, &mut Vec::new());
+        draw(&mut a, 170, 48);
+        assert_eq!(a.handle(key('y')), vec![Effect::RelaunchAdmin]);
+        assert!(!draw(&mut a, 170, 48).contains("anyway?"));
     }
 
     #[test]
