@@ -26,6 +26,7 @@ use super::system::{finished, run};
 use crate::jobs::{Runner, Task};
 use crate::tui::app::{Cx, Notice};
 use crate::tui::feeds::{Feeds, Slot};
+use crate::tui::palette::{Action, Entry, Target};
 use crate::tui::screen::Screen;
 
 /// Where the tab opens (Home, System's `m`, the palette, Tools).
@@ -95,6 +96,35 @@ const MODE_KEYS: &[(&str, &str)] = &[("↑↓", "move"), ("Enter", "next"), ("Es
 const DIALOG_KEYS: &[(&str, &str)] = &[("←→", "button"), ("Enter", "choose"), ("Esc", "cancel")];
 
 impl Screen for VideoScreen {
+    /// The display mode, the NDI check and one entry per NDI app.
+    fn palette_entries(&self) -> Vec<Entry> {
+        let mut out = vec![
+            Entry {
+                group: "video",
+                title: "Display mode".into(),
+                detail: "Change a display's resolution and refresh; asks first (tab 6)".into(),
+                target: Target::Action(Action::DisplayMode),
+            },
+            Entry {
+                group: "ndi",
+                title: "NDI check".into(),
+                detail: "Diagnose the network for NDI (tab 6)".into(),
+                target: Target::Video(VideoPane::NdiCheck),
+            },
+        ];
+        out.extend(avlt_platform::ndi::NdiApp::ALL.into_iter().map(|app| {
+            let desc = app.description();
+            let name = desc.split(" (").next().unwrap_or(desc);
+            Entry {
+                group: "ndi",
+                title: format!("Launch {name}"),
+                detail: "NDI Tools app, selected in NDI Launch: Enter starts it (tab 6)".into(),
+                target: Target::Action(Action::LaunchNdi(app)),
+            }
+        }));
+        out
+    }
+
     fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
         if self.mode.confirm.is_some() {
             return DIALOG_KEYS;
@@ -139,6 +169,12 @@ impl VideoScreen {
         if self.ndi_focus {
             self.ndi.select(pane);
         }
+    }
+
+    /// Palette "Launch …": NDI Launch with `app` selected (`Enter` starts it).
+    pub fn open_launch(&mut self, app: avlt_platform::ndi::NdiApp) {
+        self.open(VideoPane::NdiLaunch);
+        self.ndi.select_app(app);
     }
 
     /// The display-mode box, on the selected display (System's `m`, `m` here).

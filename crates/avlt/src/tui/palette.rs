@@ -1,5 +1,6 @@
 //! The command palette (`Ctrl+P` / `:`): fuzzy search over tabs, CLI commands and what the
-//! screens offer (hosts, displays, actions).
+//! screens offer (tools, panes, hosts, displays, actions). Every entry has a [`Target`];
+//! the ones that change the system open their screen or dialog, never run directly.
 
 use std::net::Ipv4Addr;
 
@@ -11,9 +12,15 @@ use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph};
 
+use avlt_platform::ndi::NdiApp;
+
 use super::app::Tab;
+use super::screens::edid::EdidView;
+use super::screens::network::NetPane;
+use super::screens::system::Report;
 use super::screens::tools::Tool;
 use super::screens::tools::calc::CalcKind;
+use super::screens::video::VideoPane;
 use super::theme::{AMBER, BG, BLUE, BORDER, CYAN, DIM, FAINT, FG, GREEN, MAGENTA, RAISED, SEL};
 use super::widgets::{InputOutcome, ListState, TextInput};
 
@@ -25,7 +32,8 @@ const RECENT: usize = 5;
 const GROUP_W: usize = 9;
 const TITLE_W: usize = 25;
 
-/// Something a screen does from the palette.
+/// Something a screen does from the palette. Nothing here changes the system: those
+/// actions open their screen or dialog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     /// Scan the subnet (opens tab 3).
@@ -36,8 +44,22 @@ pub enum Action {
     Cleanup,
     /// The system reports (info, USB, disks...) over tab 4.
     Reports,
+    /// The live telemetry of tab 4, with nothing over it.
+    Telemetry,
     /// Save the selected display's EDID as .bin (tab 7).
     ExportEdid,
+    /// Network → IP config, where `F` flushes (nothing is flushed from the palette).
+    FlushDns,
+    /// Network → IP config with the adapter restart's dialog open.
+    RestartAdapter,
+    /// Tab 5 with the devices focused.
+    AudioDevices,
+    /// Tab 5 with the services focused (`Enter` asks before a restart).
+    AudioServices,
+    /// Tab 6 with the display-mode box open (a change asks first).
+    DisplayMode,
+    /// Video → NDI Launch with the app selected (`Enter` starts it).
+    LaunchNdi(NdiApp),
 }
 
 /// Where an entry takes the user.
@@ -46,6 +68,14 @@ pub enum Target {
     Tab(Tab),
     /// A tool of tab 8 (a calculator, Media, a utility): Tools with it shown.
     Tool(Tool),
+    /// A pane of tab 2.
+    Net(NetPane),
+    /// A pane of tab 6.
+    Video(VideoPane),
+    /// A system report: tab 4 with the reports open on it.
+    Report(Report),
+    /// Tab 7 in a view.
+    Edid(EdidView),
     /// A scanned host: Scan with it selected.
     Host(Ipv4Addr),
     /// A display by index: EDID with it selected.
@@ -65,12 +95,12 @@ pub struct Entry {
 }
 
 /// Whether two entries are the same command for "Recent": by target, since a host's or
-/// display's title and detail change as more is known about it; tab targets are shared
-/// by a tab and its CLI commands (and tool targets by several commands, like the `media`
-/// ones), so those also compare titles.
+/// display's title and detail change as more is known about it; every other target can
+/// be shared by several entries (a pane and its CLI commands, the `media` commands), so
+/// those also compare titles.
 fn same_entry(a: &Entry, b: &Entry) -> bool {
     a.target == b.target
-        && (!matches!(a.target, Target::Tab(_) | Target::Tool(_)) || a.title == b.title)
+        && (matches!(a.target, Target::Host(_) | Target::Display(_)) || a.title == b.title)
 }
 
 /// Scores how well `query` matches `text`, ignoring case; `None` unless every char of
@@ -142,9 +172,12 @@ pub fn fuzzy_score(query: &str, text: &str) -> Option<(i32, Vec<usize>)> {
     Some((score, idx))
 }
 
-/// Where `avlt <group> <sub>` goes: the calculators, `media` and the `util` commands to
-/// their tool of tab 8, the rest to `tab`.
+/// Where `avlt <group> <sub>` goes: the pane, tool, report or action that does what the
+/// command does; `tab` for a command this table does not know (a new one).
 fn cli_target(group: &str, sub: &str, tab: Tab) -> Target {
+    let net = Target::Net;
+    let video = Target::Video;
+    let action = Target::Action;
     match (group, sub) {
         ("calc", sub) => {
             CalcKind::from_cli_name(sub).map_or(Target::Tab(tab), |k| Target::Tool(Tool::Calc(k)))
@@ -154,6 +187,36 @@ fn cli_target(group: &str, sub: &str, tab: Tab) -> Target {
         ("util", "search") => Target::Tool(Tool::Search),
         ("util", "weather") => Target::Tool(Tool::Weather),
         ("util", "timer") => Target::Tool(Tool::Timer),
+        ("net", "info" | "myip") => net(NetPane::Info),
+        ("net", "scan") => action(Action::Scan),
+        ("net", "portcheck" | "portscan") => net(NetPane::Ports),
+        ("net", "whoison") => net(NetPane::WhoIsOn),
+        ("net", "pingmulti" | "latency") => net(NetPane::Ping),
+        ("net", "speed") => net(NetPane::Traffic),
+        ("net", "connections") => net(NetPane::Connections),
+        ("net", "speedtest") => net(NetPane::Speedtest),
+        ("net", "setip") => net(NetPane::IpConfig),
+        ("net", "flushdns") => action(Action::FlushDns),
+        ("net", "reset-nic") => action(Action::RestartAdapter),
+        ("sys", "info") => Target::Report(Report::Info),
+        ("sys", "usb") => Target::Report(Report::Usb),
+        ("sys", "disks") => Target::Report(Report::Disks),
+        ("sys", "battery") => Target::Report(Report::Battery),
+        ("sys", "startup") => Target::Report(Report::Startup),
+        ("sys", "tele") => action(Action::Telemetry),
+        ("sys", "top" | "killp") => action(Action::Kill),
+        ("sys", "cleanup") => action(Action::Cleanup),
+        ("sys", "monitors") => video(VideoPane::Displays),
+        ("sys", "monitors-arrange") => action(Action::DisplayMode),
+        ("sys", "audio") => action(Action::AudioDevices),
+        ("sys", "services-audio") => action(Action::AudioServices),
+        ("edid", "list" | "info" | "check") => Target::Edid(EdidView::List),
+        ("edid", "diff") => Target::Edid(EdidView::Compare),
+        ("edid", "dump") => action(Action::ExportEdid),
+        ("ndi", "launch") => video(VideoPane::NdiLaunch),
+        ("ndi", "check") => video(VideoPane::NdiCheck),
+        ("ndi", "services") => video(VideoPane::NdiServices),
+        ("ndi", "config") => video(VideoPane::NdiAccess),
         _ => Target::Tab(tab),
     }
 }
@@ -301,9 +364,9 @@ impl Palette {
         self.items.get(hit.item)
     }
 
-    /// Recomputes the hits for the query: a title equal to the query (trimmed, any case)
-    /// first, then titles starting with it, then the rest by fuzzy score; ties in index
-    /// order. An empty query lists the recent entries first, then the rest.
+    /// Recomputes the hits for the query: a title equal to the query (trimmed; in the
+    /// same case, then in any case) first, then titles starting with it, then the rest by
+    /// fuzzy score; ties in index order. An empty query lists the recent entries first, then the rest.
     fn refilter(&mut self) {
         let query = self.input.value();
         self.hits = if query.is_empty() {
@@ -324,21 +387,24 @@ impl Palette {
                 })
                 .collect()
         } else {
-            let wanted = query.trim().to_lowercase();
+            let exact = query.trim();
+            let wanted = exact.to_lowercase();
             let mut scored: Vec<(u8, i32, Hit)> = self
                 .items
                 .iter()
                 .enumerate()
                 .filter_map(|(item, e)| {
-                    // Exact title first, then titles starting with the query, then the rest
-                    // by fuzzy score.
+                    // Exact title first (`NDI check` before `ndi check` when typed so),
+                    // then titles starting with the query, then the rest by fuzzy score.
                     let title = e.title.to_lowercase();
-                    let tier = if title == wanted {
+                    let tier = if e.title == exact {
                         0
-                    } else if !wanted.is_empty() && title.starts_with(&wanted) {
+                    } else if title == wanted {
                         1
-                    } else {
+                    } else if !wanted.is_empty() && title.starts_with(&wanted) {
                         2
+                    } else {
+                        3
                     };
                     let fuzzy = fuzzy_score(query, &e.title)
                         .or_else(|| fuzzy_score(query.trim(), &e.title))
@@ -347,7 +413,7 @@ impl Palette {
                         .or_else(|| fuzzy_score(query, &e.detail).map(|(s, _)| (s / 2, vec![])));
                     let (score, highlight) = match fuzzy {
                         Some(f) => f,
-                        None if tier < 2 => (0, Vec::new()),
+                        None if tier < 3 => (0, Vec::new()),
                         None => return None,
                     };
                     Some((tier, score, Hit { item, highlight }))
@@ -579,6 +645,10 @@ fn dim(f: &mut Frame, area: Rect) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::screens::edid::EdidView;
+    use crate::tui::screens::network::NetPane;
+    use crate::tui::screens::system::Report;
+    use crate::tui::screens::video::VideoPane;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -646,15 +716,109 @@ mod tests {
         assert_eq!(first(" Net Scan ").title, "net scan", "trimmed, any case");
         // Then titles starting with the query, before better fuzzy scores elsewhere.
         assert!(first("edid d").title.starts_with("edid d"));
+        // Typed in the same case, an entry beats one equal in another case.
+        let mut p = Palette::new();
+        p.set_screen_entries(vec![Entry {
+            group: "ndi",
+            title: "NDI check".into(),
+            detail: String::new(),
+            target: Target::Video(VideoPane::NdiCheck),
+        }]);
+        for (q, want) in [("NDI check", "NDI check"), ("ndi check", "ndi check")] {
+            p.open();
+            typed(&mut p, q);
+            assert_eq!(p.selected().map(|e| e.title.as_str()), Some(want));
+        }
+    }
+
+    #[test]
+    fn palette_covers_every_cli_command() {
+        let p = Palette::new();
+        let cli = crate::cli::Cli::command();
+        let mut seen = 0;
+        for group in cli.get_subcommands() {
+            if matches!(group.get_name(), "gui" | "tui" | "help") {
+                continue;
+            }
+            for sub in group.get_subcommands() {
+                if sub.is_hide_set() || sub.get_name() == "help" {
+                    continue;
+                }
+                let title = format!("{} {}", group.get_name(), sub.get_name());
+                let e = p
+                    .base
+                    .iter()
+                    .find(|e| e.title == title)
+                    .unwrap_or_else(|| panic!("{title} is not in the palette"));
+                assert!(
+                    !matches!(e.target, Target::Tab(_)),
+                    "{title} only opens a tab: {:?}",
+                    e.target
+                );
+                seen += 1;
+            }
+        }
+        assert!(seen > 50, "{seen}");
+    }
+
+    #[test]
+    fn cli_commands_open_their_pane() {
+        let p = Palette::new();
+        let target = |title: &str| {
+            p.base
+                .iter()
+                .find(|e| e.title == title)
+                .map(|e| e.target)
+                .unwrap_or_else(|| panic!("{title}"))
+        };
+        for (title, want) in [
+            ("net info", Target::Net(NetPane::Info)),
+            ("net myip", Target::Net(NetPane::Info)),
+            ("net scan", Target::Action(Action::Scan)),
+            ("net portcheck", Target::Net(NetPane::Ports)),
+            ("net portscan", Target::Net(NetPane::Ports)),
+            ("net whoison", Target::Net(NetPane::WhoIsOn)),
+            ("net pingmulti", Target::Net(NetPane::Ping)),
+            ("net latency", Target::Net(NetPane::Ping)),
+            ("net speed", Target::Net(NetPane::Traffic)),
+            ("net connections", Target::Net(NetPane::Connections)),
+            ("net speedtest", Target::Net(NetPane::Speedtest)),
+            ("net flushdns", Target::Action(Action::FlushDns)),
+            ("net reset-nic", Target::Action(Action::RestartAdapter)),
+            ("net setip", Target::Net(NetPane::IpConfig)),
+            ("sys info", Target::Report(Report::Info)),
+            ("sys usb", Target::Report(Report::Usb)),
+            ("sys disks", Target::Report(Report::Disks)),
+            ("sys battery", Target::Report(Report::Battery)),
+            ("sys startup", Target::Report(Report::Startup)),
+            ("sys tele", Target::Action(Action::Telemetry)),
+            ("sys top", Target::Action(Action::Kill)),
+            ("sys killp", Target::Action(Action::Kill)),
+            ("sys monitors", Target::Video(VideoPane::Displays)),
+            ("sys monitors-arrange", Target::Action(Action::DisplayMode)),
+            ("sys audio", Target::Action(Action::AudioDevices)),
+            ("sys services-audio", Target::Action(Action::AudioServices)),
+            ("sys cleanup", Target::Action(Action::Cleanup)),
+            ("edid list", Target::Edid(EdidView::List)),
+            ("edid info", Target::Edid(EdidView::List)),
+            ("edid check", Target::Edid(EdidView::List)),
+            ("edid diff", Target::Edid(EdidView::Compare)),
+            ("edid dump", Target::Action(Action::ExportEdid)),
+            ("ndi launch", Target::Video(VideoPane::NdiLaunch)),
+            ("ndi check", Target::Video(VideoPane::NdiCheck)),
+            ("ndi services", Target::Video(VideoPane::NdiServices)),
+            ("ndi config", Target::Video(VideoPane::NdiAccess)),
+            ("media probe", Target::Tool(Tool::Media)),
+            ("util timer", Target::Tool(Tool::Timer)),
+        ] {
+            assert_eq!(target(title), want, "{title}");
+        }
     }
 
     #[test]
     fn cli_groups_map_to_tabs() {
         let p = Palette::new();
         let tab_of = |title: &str| p.base.iter().find(|e| e.title == title).map(|e| e.target);
-        assert_eq!(tab_of("net scan"), Some(Target::Tab(Tab::Network)));
-        assert_eq!(tab_of("sys top"), Some(Target::Tab(Tab::System)));
-        assert_eq!(tab_of("edid info"), Some(Target::Tab(Tab::Edid)));
         assert_eq!(tab_of("EDID"), Some(Target::Tab(Tab::Edid)));
         assert!(p.base.iter().all(|e| !e.title.starts_with("gui")));
         for tab in Tab::ALL {
@@ -726,13 +890,23 @@ mod tests {
         assert_eq!(first.title, "ptz-stage-r  192.168.1.71");
         assert_eq!(p.recent.len(), 1);
         // Entries sharing a tab target stay distinct.
-        for q in ["Network", "net scan", "Network"] {
+        for q in ["Network", "net scan", "net myip", "net info", "Network"] {
             p.open();
             typed(&mut p, q);
             p.handle(key(KeyCode::Enter));
         }
         let titles: Vec<&str> = p.recent.iter().map(|e| e.title.as_str()).collect();
-        assert_eq!(titles, ["Network", "net scan", "ptz-stage-r  192.168.1.71"]);
+        // `net info` and `net myip` share their target: both stay.
+        assert_eq!(
+            titles,
+            [
+                "Network",
+                "net info",
+                "net myip",
+                "net scan",
+                "ptz-stage-r  192.168.1.71"
+            ]
+        );
     }
 
     #[test]

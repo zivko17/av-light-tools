@@ -283,6 +283,11 @@ impl App {
         &self.audio
     }
 
+    #[cfg(test)]
+    pub(crate) fn audio_mut(&mut self) -> &mut AudioScreen {
+        &mut self.audio
+    }
+
     /// The Video screen.
     #[cfg(test)]
     pub(crate) fn video(&self) -> &VideoScreen {
@@ -581,13 +586,40 @@ impl App {
         self.palette.open();
     }
 
-    /// Goes where a palette entry points.
+    /// Goes where a palette entry points. What changes the system only opens its screen
+    /// or dialog here.
     pub(crate) fn go_to(&mut self, target: Target, fx: &mut Vec<Effect>) {
         match target {
             Target::Tab(tab) => self.set_tab(tab),
             Target::Tool(tool) => {
                 self.set_tab(Tab::Tools);
                 self.tools.open(tool);
+            }
+            Target::Net(pane) => {
+                self.set_tab(Tab::Network);
+                self.network.open(pane);
+            }
+            Target::Video(pane) => {
+                self.set_tab(Tab::Video);
+                self.video.open(pane);
+            }
+            Target::Report(report) => {
+                self.set_tab(Tab::System);
+                self.system.open_report(report);
+            }
+            Target::Edid(view) => {
+                self.set_tab(Tab::Edid);
+                let mut cx = Cx {
+                    runner: &self.runner,
+                    admin: self.admin,
+                    effects: Vec::new(),
+                    notice: None,
+                };
+                self.edid.open(view, &self.feeds, &mut cx);
+                let Cx {
+                    effects, notice, ..
+                } = cx;
+                self.finish(effects, notice, fx);
             }
             Target::Host(ip) => {
                 self.set_tab(Tab::Scan);
@@ -615,6 +647,52 @@ impl App {
             Target::Action(Action::Kill) => {
                 self.set_tab(Tab::System);
                 self.system.focus_table();
+            }
+            Target::Action(Action::Telemetry) => {
+                self.set_tab(Tab::System);
+                self.system.leave();
+            }
+            Target::Action(Action::FlushDns) => {
+                self.set_tab(Tab::Network);
+                self.network.open(NetPane::IpConfig);
+                self.notice = Some((
+                    Notice {
+                        text: "Press F to flush the DNS cache".into(),
+                        level: None,
+                    },
+                    Instant::now(),
+                ));
+            }
+            Target::Action(Action::RestartAdapter) => {
+                self.set_tab(Tab::Network);
+                let mut cx = Cx {
+                    runner: &self.runner,
+                    admin: self.admin,
+                    effects: Vec::new(),
+                    notice: None,
+                };
+                self.network.request_restart(&mut cx);
+                let Cx {
+                    effects, notice, ..
+                } = cx;
+                self.finish(effects, notice, fx);
+            }
+            Target::Action(Action::AudioDevices) => {
+                self.set_tab(Tab::Audio);
+                self.audio.open(false);
+            }
+            Target::Action(Action::AudioServices) => {
+                self.set_tab(Tab::Audio);
+                self.audio.open(true);
+            }
+            Target::Action(Action::DisplayMode) => {
+                self.set_tab(Tab::Video);
+                self.video.open(VideoPane::Displays);
+                self.video.open_mode();
+            }
+            Target::Action(Action::LaunchNdi(app)) => {
+                self.set_tab(Tab::Video);
+                self.video.open_launch(app);
             }
             Target::Action(Action::Cleanup) => {
                 self.set_tab(Tab::System);
@@ -1243,6 +1321,202 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         assert_eq!(a.tab(), Tab::System);
         assert!(!a.text_focus());
         assert!(!draw(&mut a, 170, 48).contains("REPORTS"));
+    }
+
+    /// Runs the palette entry titled `title` (typed in full: it ranks first).
+    fn run_entry(a: &mut App, title: &str) -> Vec<Effect> {
+        a.handle(ctrl_p());
+        typed(a, title);
+        assert_eq!(
+            a.palette.selected().map(|e| e.title.as_str()),
+            Some(title),
+            "{title}"
+        );
+        a.handle(code(KeyCode::Enter))
+    }
+
+    #[test]
+    fn palette_actions_never_execute_destructive() {
+        let mut a = app();
+        // Flush DNS: Network on IP config, nothing started.
+        assert!(run_entry(&mut a, "Flush DNS").is_empty());
+        assert_eq!(a.tab(), Tab::Network);
+        assert_eq!(a.network().pane(), NetPane::IpConfig);
+        assert!(!a.busy(), "nothing runs");
+        assert!(!a.text_focus(), "no dialog either");
+        // Restart adapter: its dialog (not elevated: the relaunch one), nothing run.
+        assert!(run_entry(&mut a, "Restart adapter").is_empty());
+        assert_eq!(a.network().pane(), NetPane::IpConfig);
+        assert!(a.network().dialog_open(), "the Confirm is open");
+        assert!(!a.busy());
+        a.handle(code(KeyCode::Esc));
+        assert!(!a.network().dialog_open());
+        assert!(!a.busy());
+        // `net setip`: the form, nothing applied.
+        assert!(run_entry(&mut a, "net setip").is_empty());
+        assert_eq!(a.network().pane(), NetPane::IpConfig);
+        assert!(!a.busy());
+        // Audio services: the list focused, no restart dialog.
+        assert!(run_entry(&mut a, "Audio services").is_empty());
+        assert_eq!(a.tab(), Tab::Audio);
+        assert_eq!(
+            a.audio().focus(),
+            crate::tui::screens::audio::AudioFocus::Services
+        );
+        assert!(!a.text_focus() && !a.busy());
+        // Display mode: the mode box opens, no change runs.
+        assert!(run_entry(&mut a, "Display mode").is_empty());
+        assert_eq!(a.tab(), Tab::Video);
+        assert!(a.video().mode.is_open());
+        assert!(a.video().mode.confirm.is_none() && !a.busy());
+        // Close process: the table, no dialog.
+        assert!(run_entry(&mut a, "sys killp").is_empty());
+        assert_eq!(a.tab(), Tab::System);
+        assert!(!a.text_focus() && !a.busy());
+        // An NDI app: Video → Launch with it selected, nothing launched.
+        assert!(run_entry(&mut a, "Launch NDI Router").is_empty());
+        assert_eq!(a.video().pane(), VideoPane::NdiLaunch);
+        assert_eq!(
+            a.video().launch_selected(),
+            Some(avlt_platform::ndi::NdiApp::Router)
+        );
+        assert!(!a.video().launching() && !a.busy());
+    }
+
+    #[test]
+    fn palette_new_actions_open_their_screen() {
+        let mut a = app();
+        for (title, tab) in [
+            ("Ping", Tab::Network),
+            ("Ports", Tab::Network),
+            ("Speed test", Tab::Network),
+            ("IP config", Tab::Network),
+            ("NDI check", Tab::Video),
+            ("LED wall", Tab::Tools),
+            ("Weather", Tab::Tools),
+            ("sys usb", Tab::System),
+            ("sys tele", Tab::System),
+            ("edid diff", Tab::Edid),
+            ("ndi config", Tab::Video),
+        ] {
+            assert!(run_entry(&mut a, title).is_empty(), "{title}");
+            assert_eq!(a.tab(), tab, "{title}");
+            assert!(!a.busy(), "{title}");
+        }
+        assert!(run_entry(&mut a, "Ping").is_empty());
+        assert_eq!(a.network().pane(), NetPane::Ping);
+        assert!(run_entry(&mut a, "Speed test").is_empty());
+        assert_eq!(a.network().pane(), NetPane::Speedtest);
+        assert!(run_entry(&mut a, "NDI check").is_empty());
+        assert_eq!(a.video().pane(), VideoPane::NdiCheck);
+        // A report opens on it.
+        assert!(run_entry(&mut a, "sys usb").is_empty());
+        let s = draw(&mut a, 170, 48);
+        assert!(
+            s.contains("REPORTS") && s.contains("to read usb devices"),
+            "{s}"
+        );
+    }
+
+    #[test]
+    fn palette_lists_every_tool_and_ndi_app() {
+        let a = app();
+        let entries: Vec<Entry> = a
+            .palette
+            .base
+            .iter()
+            .cloned()
+            .chain(a.palette_entries())
+            .collect();
+        for tool in crate::tui::screens::tools::Tool::ALL {
+            if tool == crate::tui::screens::tools::Tool::Ndi {
+                continue;
+            }
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.target == Target::Tool(tool) && e.title == tool.title()),
+                "{tool:?}"
+            );
+        }
+        for app in avlt_platform::ndi::NdiApp::ALL {
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e.target == Target::Action(Action::LaunchNdi(app))),
+                "{app:?}"
+            );
+        }
+        for title in [
+            "Ping",
+            "Ports",
+            "Speed test",
+            "IP config",
+            "Flush DNS",
+            "Restart adapter",
+            "Audio services",
+            "Display mode",
+            "NDI check",
+        ] {
+            assert!(entries.iter().any(|e| e.title == title), "{title}");
+        }
+    }
+
+    #[test]
+    fn no_placeholder_text() {
+        let mut a = app();
+        for tab in Tab::ALL {
+            a.set_tab(tab);
+            for (w, h) in [(170, 48), (100, 30)] {
+                let s = draw(&mut a, w, h);
+                assert!(!s.contains("Coming soon"), "{tab:?}\n{s}");
+            }
+        }
+    }
+
+    #[test]
+    fn help_and_footer_list_every_pane_keys() {
+        let mut a = app();
+        let check = |a: &mut App, what: &str| {
+            let keys = a.screen().screen_keys();
+            assert!(!keys.is_empty(), "{what}");
+            let s = draw(a, 170, 48);
+            let footer = s.lines().last().unwrap_or_default().to_string();
+            let (k, d) = keys[0];
+            assert!(
+                footer.contains(&format!(" {k} ")) && footer.contains(d),
+                "{what}: {footer}"
+            );
+            // A focused form takes `?` as text: the help is not reachable there.
+            if a.text_focus() {
+                return;
+            }
+            a.handle(key('?'));
+            let s = draw(a, 170, 48);
+            for (k, d) in keys {
+                assert!(s.contains(&format!("{k:<12}{d}")), "{what}: {k} {d}\n{s}");
+            }
+            a.handle(code(KeyCode::Esc));
+        };
+        a.set_tab(Tab::Network);
+        for pane in NetPane::ALL {
+            a.network_mut().open(pane);
+            check(&mut a, &format!("{pane:?}"));
+        }
+        a.set_tab(Tab::Video);
+        for pane in VideoPane::ALL {
+            a.video_mut().open(pane);
+            check(&mut a, &format!("{pane:?}"));
+        }
+        a.set_tab(Tab::Audio);
+        for services in [false, true] {
+            a.audio_mut().open(services);
+            check(&mut a, &format!("audio {services}"));
+        }
+        for tool in crate::tui::screens::tools::Tool::ALL {
+            a.go_to(Target::Tool(tool), &mut Vec::new());
+            check(&mut a, &format!("{tool:?}"));
+        }
     }
 
     #[test]

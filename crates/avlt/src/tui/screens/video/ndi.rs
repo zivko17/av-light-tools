@@ -179,6 +179,13 @@ impl NdiPane {
         self.set_config(Ok(config));
     }
 
+    /// Selects `app` in the Launch list.
+    pub fn select_app(&mut self, app: NdiApp) {
+        if let Some(i) = NdiApp::ALL.iter().position(|&a| a == app) {
+            self.apps.select(Some(i));
+        }
+    }
+
     /// The selected app of the Launch list.
     pub fn launch_selected(&self) -> Option<NdiApp> {
         NdiApp::ALL.get(self.apps.selected().unwrap_or(0)).copied()

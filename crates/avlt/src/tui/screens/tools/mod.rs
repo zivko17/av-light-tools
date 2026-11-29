@@ -32,6 +32,7 @@ use self::util::Utils;
 use super::{b, dim_line, focused, s};
 use crate::jobs::Runner;
 use crate::tui::app::{Cx, Effect, Notice, Tab};
+use crate::tui::palette::{Entry, Target};
 use crate::tui::screen::Screen;
 use crate::tui::theme::{AMBER, CYAN, DIM, FG, FULL_COLS, MAGENTA, SEL};
 use crate::tui::widgets::{FormOutcome, panel};
@@ -230,6 +231,33 @@ const MEDIA_QUEUE_KEYS: &[(&str, &str)] = &[
 ];
 
 impl Screen for ToolsScreen {
+    /// Every tool but the NDI entry (the NDI apps have their own entries, from Video).
+    fn palette_entries(&self) -> Vec<Entry> {
+        Tool::ALL
+            .into_iter()
+            .filter(|&t| t != Tool::Ndi)
+            .map(|tool| {
+                let (group, detail) = match tool {
+                    Tool::Calc(k) => (
+                        "calc",
+                        format!("Calculator · avlt calc {} (tab 8)", k.cli_name()),
+                    ),
+                    Tool::Media => (
+                        "media",
+                        "Convert, normalize, trim, extract, probe (tab 8)".into(),
+                    ),
+                    _ => ("util", "Utility (tab 8)".into()),
+                };
+                Entry {
+                    group,
+                    title: tool.title().into(),
+                    detail,
+                    target: Target::Tool(tool),
+                }
+            })
+            .collect()
+    }
+
     fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
         match (self.focus, self.tool()) {
             (ToolsFocus::Form, Tool::Calc(_)) => FORM_KEYS,

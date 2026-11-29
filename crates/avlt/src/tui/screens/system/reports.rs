@@ -553,6 +553,14 @@ impl Reports {
         self.list.selected().unwrap_or(0).min(Report::ALL.len() - 1)
     }
 
+    /// Shows `report` (from the top).
+    pub fn select(&mut self, report: Report) {
+        if let Some(i) = Report::ALL.iter().position(|&r| r == report) {
+            self.list.select(Some(i));
+            self.scroll = 0;
+        }
+    }
+
     /// Shows `data` as report `i`'s last run (the screen printer).
     #[cfg(test)]
     pub fn set_done(&mut self, i: usize, data: ReportData) {

@@ -436,7 +436,12 @@ fn palette_opens_calculator() {
     );
     assert_eq!(target("media convert"), Some(Target::Tool(Tool::Media)));
     assert_eq!(target("util timer"), Some(Target::Tool(Tool::Timer)));
-    assert_eq!(target("ndi check"), Some(Target::Tab(Tab::Video)));
+    assert_eq!(
+        target("ndi check"),
+        Some(Target::Video(
+            crate::tui::screens::video::VideoPane::NdiCheck
+        ))
+    );
     a.handle(Event::Key(key(KeyCode::Esc)));
     a.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('p'),

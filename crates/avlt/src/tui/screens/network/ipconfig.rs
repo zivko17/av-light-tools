@@ -574,7 +574,7 @@ impl IpConfigPane {
     }
 
     /// `R`: the relaunch dialog, or the adapter lookup.
-    fn request_restart(&mut self, cx: &mut Cx) {
+    pub fn request_restart(&mut self, cx: &mut Cx) {
         if self.blocked(cx) {
             return;
         }

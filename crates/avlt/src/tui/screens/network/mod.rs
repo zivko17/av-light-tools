@@ -53,6 +53,7 @@ use super::{b, dim_line, focused, s, slot_line};
 use crate::jobs::{Runner, Task};
 use crate::tui::app::{Cx, Effect, Notice};
 use crate::tui::feeds::{Feeds, Slot};
+use crate::tui::palette::{Action, Entry, Target};
 use crate::tui::screen::Screen;
 use crate::tui::theme::{CYAN, DIM, FG, FULL_COLS, RED, SEL};
 use crate::tui::widgets::{ListState, SubTabs, panel};
@@ -205,6 +206,47 @@ const TARGET_KEYS: &[(&str, &str)] = &[
 const DIALOG_KEYS: &[(&str, &str)] = &[("←→", "button"), ("Enter", "choose"), ("Esc", "cancel")];
 
 impl Screen for NetworkScreen {
+    fn palette_entries(&self) -> Vec<Entry> {
+        let entry = |title: &str, detail: &str, target| Entry {
+            group: "net",
+            title: title.into(),
+            detail: detail.into(),
+            target,
+        };
+        vec![
+            entry(
+                "Ping",
+                "Ping several hosts at once, live (tab 2)",
+                Target::Net(NetPane::Ping),
+            ),
+            entry(
+                "Ports",
+                "Check a TCP port or scan a host's common ports (tab 2)",
+                Target::Net(NetPane::Ports),
+            ),
+            entry(
+                "Speed test",
+                "Internet speed test, Ookla Speedtest CLI (tab 2)",
+                Target::Net(NetPane::Speedtest),
+            ),
+            entry(
+                "IP config",
+                "Static IP, a profile or DHCP; asks first (tab 2)",
+                Target::Net(NetPane::IpConfig),
+            ),
+            entry(
+                "Flush DNS",
+                "IP config, where F flushes the DNS cache (tab 2)",
+                Target::Action(Action::FlushDns),
+            ),
+            entry(
+                "Restart adapter",
+                "Restart a network adapter; asks first (tab 2)",
+                Target::Action(Action::RestartAdapter),
+            ),
+        ]
+    }
+
     fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
         match self.pane() {
             NetPane::Info => INFO_KEYS,
@@ -248,6 +290,20 @@ impl NetworkScreen {
     pub fn open(&mut self, pane: NetPane) {
         self.sub.selected = pane.index();
         self.pane_changed();
+    }
+
+    /// Palette "Restart adapter": IP config, then what `R` does there (the relaunch
+    /// dialog when not elevated, else the adapter lookup and its Confirm). Nothing
+    /// restarts before the dialog is confirmed.
+    pub fn request_restart(&mut self, cx: &mut Cx) {
+        self.open(NetPane::IpConfig);
+        self.ipconf.request_restart(cx);
+    }
+
+    /// A dialog of IP config is open.
+    #[cfg(test)]
+    pub fn dialog_open(&self) -> bool {
+        self.ipconf.confirm.is_some()
     }
 
     /// After a pane change (key, click, [`NetworkScreen::open`]): fields stop taking

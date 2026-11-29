@@ -15,6 +15,7 @@ use ratatui::layout::{Position, Rect};
 use super::services::ServicesPane;
 use crate::tui::app::{Cx, Effect, Notice};
 use crate::tui::feeds::Feeds;
+use crate::tui::palette::{Action, Entry, Target};
 use crate::tui::screen::Screen;
 use crate::tui::widgets::ListState;
 
@@ -158,6 +159,15 @@ const SERVICE_KEYS: &[(&str, &str)] = &[("Tab", "focus"), ("↑↓", "move"), ("
 const DIALOG_KEYS: &[(&str, &str)] = &[("←→", "button"), ("Enter", "choose"), ("Esc", "cancel")];
 
 impl Screen for AudioScreen {
+    fn palette_entries(&self) -> Vec<Entry> {
+        vec![Entry {
+            group: "audio",
+            title: "Audio services".into(),
+            detail: "Windows Audio, Dante...; a restart asks first (tab 5)".into(),
+            target: Target::Action(Action::AudioServices),
+        }]
+    }
+
     fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
         if self.services.text_focus() {
             DIALOG_KEYS

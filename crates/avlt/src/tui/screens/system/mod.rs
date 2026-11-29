@@ -30,6 +30,7 @@ use ratatui::text::Line;
 pub use overlays::Overlay;
 pub(crate) use overlays::overlay_box;
 pub use procs::{KillRequest, ProcSort, kill_request};
+pub use reports::Report;
 #[cfg(test)]
 use reports::{ReportData, report_lines};
 
@@ -528,6 +529,12 @@ impl SystemScreen {
     pub fn open_reports(&mut self) {
         self.confirm = None;
         self.overlay = Some(Overlay::Reports);
+    }
+
+    /// Palette `sys info`, `sys usb`...: the reports, on `report` (`Enter` reads it).
+    pub fn open_report(&mut self, report: Report) {
+        self.open_reports();
+        self.reports.select(report);
     }
 
     /// Carries out a confirmed action.

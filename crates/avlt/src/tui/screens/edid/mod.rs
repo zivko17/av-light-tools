@@ -34,6 +34,15 @@ use crate::tui::screens::system::{finished, run};
 use crate::tui::widgets::{InputOutcome, ListState, TextInput};
 use diff::DiffView;
 
+/// Where the palette opens the tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdidView {
+    /// The display list focused (`edid list`, `info`, `check`).
+    List,
+    /// The compare box, from the selected entry (`edid diff`).
+    Compare,
+}
+
 /// Rows the mouse wheel moves.
 const WHEEL_ROWS: isize = 3;
 /// Rows one display takes in the list (three lines and a gap).
@@ -345,6 +354,17 @@ impl EdidScreen {
         self.selected = Some(Key::Display(index));
         self.list.select(None);
         self.section = Section::List;
+    }
+
+    /// Palette: the tab in `view`. Open boxes close first.
+    pub fn open(&mut self, view: EdidView, feeds: &Feeds, cx: &mut Cx) {
+        self.leave();
+        self.section = Section::List;
+        if view == EdidView::Compare {
+            let items = self.items(feeds);
+            self.sync(&items);
+            self.open_pick(&items, cx);
+        }
     }
 
     /// Takes the displays the palette lists from the feeds and the remembered list.
