@@ -236,6 +236,7 @@ fn confirmed_kill_of_a_gone_process_does_nothing() {
     press(&mut scr, &feeds, &r, &[ch('k')]);
     // chrome exits while the dialog is open: the confirm targets nobody else.
     set_procs(&mut feeds, |p| p.retain(|p| p.pid != 10988));
+    draw(&mut scr, &feeds, 170, 48);
     let (_, notice) = press(&mut scr, &feeds, &r, &[ch('y')]);
     assert!(!scr.busy(), "no kill job");
     let n = notice.unwrap();
@@ -253,6 +254,7 @@ fn confirmed_kill_of_a_gone_process_does_nothing() {
             c.name = "notepad".into();
         }
     });
+    draw(&mut scr, &feeds, 170, 48);
     let (_, notice) = press(&mut scr, &feeds, &r, &[ch('y')]);
     assert!(!scr.busy());
     assert!(notice.unwrap().text.contains("already gone"));
@@ -266,7 +268,9 @@ fn confirmed_kill_runs_and_reports() {
     let (mut scr, feeds) = sample_screen();
     press(&mut scr, &feeds, &r, &down(5));
     draw(&mut scr, &feeds, 170, 48);
-    press(&mut scr, &feeds, &r, &[ch('k'), ch('y')]);
+    press(&mut scr, &feeds, &r, &[ch('k')]);
+    draw(&mut scr, &feeds, 170, 48);
+    press(&mut scr, &feeds, &r, &[ch('y')]);
     assert!(scr.busy());
     let notice = wait_notice(&mut scr);
     assert!(notice.text.contains(UNSUPPORTED), "{notice:?}");
@@ -517,9 +521,133 @@ fn restart_service_needs_admin() {
         &[ch('a'), key(KeyCode::Down), key(KeyCode::Enter)],
     );
     let s = draw(&mut scr, &feeds, 170, 48);
-    assert!(s.contains("Restart AudioEndpointBuilder?"), "{s}");
+    assert!(s.contains("Restart Audio Endpoint Builder?"), "{s}");
+    assert!(s.contains("Service AudioEndpointBuilder"), "{s}");
+    assert!(s.contains("Audio stops for a moment."), "{s}");
     let (fx, _) = press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Enter)]);
     assert!(fx.is_empty());
+    assert!(!scr.busy());
+}
+
+#[test]
+fn restart_dialog_names_the_service_and_warns_for_dante() {
+    let r = runner();
+    let (mut scr, mut feeds) = sample_screen();
+    press_as(&mut scr, &feeds, &r, true, &[ch('a'), key(KeyCode::End)]);
+    draw(&mut scr, &feeds, 170, 48);
+    press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Enter)]);
+    let s = draw(&mut scr, &feeds, 170, 48);
+    assert!(s.contains("Restart Dante Virtual Soundcard?"), "{s}");
+    assert!(s.contains("Dante network audio drops"), "{s}");
+    assert!(
+        s.contains("Dante Virtual Soundcard may lose clocking"),
+        "{s}"
+    );
+    assert!(!s.contains("Audio stops for a moment."), "{s}");
+    press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Esc)]);
+
+    // The list is read again with another order: Enter still means the service that
+    // was selected, found by name.
+    press_as(
+        &mut scr,
+        &feeds,
+        &r,
+        true,
+        &[key(KeyCode::Home), key(KeyCode::Down)],
+    );
+    if let Slot::Ready(list) = &mut feeds.audio_services {
+        list.reverse();
+    }
+    press_as(&mut scr, &feeds, &r, true, &[key(KeyCode::Enter)]);
+    assert_eq!(
+        scr.confirm.as_ref().map(|c| c.action.clone()),
+        Some(SysAction::RestartService("AudioEndpointBuilder".into()))
+    );
+}
+
+#[test]
+fn k_needs_the_process_drawn_selected() {
+    let r = runner();
+    // No sample yet, a frame, then the first sample arrives together with `k`: row 0
+    // was never shown highlighted.
+    let mut feeds = Feeds::default();
+    let mut scr = SystemScreen::default();
+    draw(&mut scr, &feeds, 170, 48);
+    feeds.top = sample::feeds().top;
+    let (_, notice) = press(&mut scr, &feeds, &r, &[ch('k')]);
+    assert_eq!(scr.pending_kill(), None);
+    assert!(notice.unwrap().text.contains("press k again"));
+    // A failed sample in between, then a recovered one with the key: same.
+    draw(&mut scr, &feeds, 170, 48);
+    feeds.top = Slot::Failed(UNSUPPORTED.into());
+    draw(&mut scr, &feeds, 170, 48);
+    feeds.top = sample::feeds().top;
+    press(&mut scr, &feeds, &r, &[ch('k')]);
+    assert_eq!(scr.pending_kill(), None);
+    // Once drawn, it works.
+    draw(&mut scr, &feeds, 170, 48);
+    press(&mut scr, &feeds, &r, &[ch('k')]);
+    assert_eq!(scr.pending_kill(), Some(8412));
+}
+
+#[test]
+fn selection_survives_missing_samples_and_empty_filter() {
+    let r = runner();
+    let (mut scr, mut feeds) = sample_screen();
+    press(&mut scr, &feeds, &r, &down(5));
+    draw(&mut scr, &feeds, 170, 48);
+    assert_eq!(scr.selected_pid(), Some(10988));
+    for slot in [Slot::Loading, Slot::Failed(UNSUPPORTED.into())] {
+        let good = std::mem::replace(&mut feeds.top, slot);
+        draw(&mut scr, &feeds, 170, 48);
+        // Keys on an empty table move nothing.
+        press(
+            &mut scr,
+            &feeds,
+            &r,
+            &[key(KeyCode::Down), key(KeyCode::Home)],
+        );
+        feeds.top = good;
+        draw(&mut scr, &feeds, 170, 48);
+        assert_eq!(scr.selected_pid(), Some(10988));
+        assert_eq!(scr.selected_row(), Some(5));
+    }
+    // A filter matching nothing, then cleared: chrome again.
+    let mut keys = vec![ch('/')];
+    keys.extend("zzz".chars().map(ch));
+    keys.push(key(KeyCode::Enter));
+    press(&mut scr, &feeds, &r, &keys);
+    let s = draw(&mut scr, &feeds, 170, 48);
+    assert!(s.contains("No processes match the filter"), "{s}");
+    let (_, notice) = press(&mut scr, &feeds, &r, &[ch('k')]);
+    assert_eq!(scr.pending_kill(), None, "hidden by the filter");
+    assert!(notice.is_some());
+    press(&mut scr, &feeds, &r, &[key(KeyCode::Esc)]);
+    draw(&mut scr, &feeds, 170, 48);
+    assert_eq!(scr.selected_pid(), Some(10988));
+}
+
+#[test]
+fn k_then_y_before_a_frame_does_not_close() {
+    let r = runner();
+    let (mut scr, feeds) = sample_screen();
+    press(&mut scr, &feeds, &r, &down(5));
+    draw(&mut scr, &feeds, 170, 48);
+    // Both keys in one batch: the dialog opens but was never drawn, so `y` is ignored.
+    press(&mut scr, &feeds, &r, &[ch('k'), ch('y')]);
+    assert_eq!(scr.pending_kill(), Some(10988));
+    assert!(!scr.busy());
+    // Ctrl+Y / Alt+Y never confirm.
+    draw(&mut scr, &feeds, 170, 48);
+    for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+        press(
+            &mut scr,
+            &feeds,
+            &r,
+            &[KeyEvent::new(KeyCode::Char('y'), m)],
+        );
+    }
+    assert_eq!(scr.pending_kill(), Some(10988));
     assert!(!scr.busy());
 }
 

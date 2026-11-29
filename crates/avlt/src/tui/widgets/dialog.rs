@@ -1,7 +1,9 @@
 //! A yes/no dialog for anything that changes the system.
 
 use ratatui::Frame;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{
+    KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use ratatui::layout::{Constraint, Margin, Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -27,6 +29,9 @@ pub struct Confirm<A> {
     on_confirm: bool,
     /// Where the confirm and cancel buttons were drawn, for clicks.
     buttons: (Rect, Rect),
+    /// The buttons have been on screen: only then can the dialog be confirmed, so a key
+    /// typed ahead in the same batch as the one that opened it never confirms.
+    shown: bool,
 }
 
 impl<A: Clone> Confirm<A> {
@@ -43,14 +48,24 @@ impl<A: Clone> Confirm<A> {
             action,
             on_confirm: false,
             buttons: (Rect::default(), Rect::default()),
+            shown: false,
         }
     }
 
     /// Applies a key: `None` while the dialog stays open, `Some(Some(action))` when
     /// confirmed (`y`, or `Enter` on the confirm button), `Some(None)` when cancelled
     /// (`n`, `Esc`, or `Enter` on Cancel). `←`/`→`/`Tab` move between the two buttons.
+    ///
+    /// Confirming needs the dialog drawn with its buttons at least once, and no `Ctrl` or
+    /// `Alt`: until then `y` and `Enter` on the confirm button do nothing.
     pub fn handle(&mut self, key: KeyEvent) -> Option<Option<A>> {
+        let can_confirm = self.shown
+            && !key
+                .modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         match key.code {
+            KeyCode::Char('y' | 'Y') if !can_confirm => None,
+            KeyCode::Enter if self.on_confirm && !can_confirm => None,
             KeyCode::Char('y' | 'Y') => Some(Some(self.action.clone())),
             KeyCode::Char('n' | 'N') | KeyCode::Esc => Some(None),
             KeyCode::Enter => Some(self.on_confirm.then(|| self.action.clone())),
@@ -132,6 +147,7 @@ impl<A: Clone> Confirm<A> {
                 clip(Rect::new(inner.x, y, cw, 1)),
                 clip(Rect::new(inner.x.saturating_add(cw + 3), y, xw, 1)),
             );
+            self.shown = true;
         }
     }
 }
@@ -153,13 +169,21 @@ mod tests {
         KeyEvent::new(code, KeyModifiers::NONE)
     }
 
-    fn dialog() -> Confirm<u32> {
+    /// The dialog as just opened: not drawn yet.
+    fn fresh() -> Confirm<u32> {
         Confirm::new(
             "Close process?",
             vec![Line::from("chrome.exe · PID 10988 · 1.2 GB")],
             "Close",
             7,
         )
+    }
+
+    /// The dialog after one frame.
+    fn dialog() -> Confirm<u32> {
+        let mut c = fresh();
+        draw(&mut c, 100, 30);
+        c
     }
 
     /// Draws `c` at `w`×`h`; returns the screen text.
@@ -190,6 +214,32 @@ mod tests {
             assert_eq!(dialog().handle(key(k)), Some(None));
         }
         assert_eq!(dialog().handle(key(KeyCode::Char('x'))), None);
+    }
+
+    #[test]
+    fn confirm_needs_a_frame_and_no_modifiers() {
+        // Typed ahead, before the dialog was ever drawn: no confirm, still open.
+        let mut c = fresh();
+        assert_eq!(c.handle(key(KeyCode::Char('y'))), None);
+        c.handle(key(KeyCode::Right));
+        assert_eq!(c.handle(key(KeyCode::Enter)), None);
+        // Cancel works at once.
+        assert_eq!(fresh().handle(key(KeyCode::Esc)), Some(None));
+        // Too small for the buttons: still not shown.
+        let mut c = fresh();
+        draw(&mut c, 30, 4);
+        assert_eq!(c.handle(key(KeyCode::Char('y'))), None);
+        // Drawn: y confirms, but not with Ctrl or Alt.
+        let mut c = dialog();
+        for m in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            assert_eq!(c.handle(KeyEvent::new(KeyCode::Char('y'), m)), None);
+        }
+        c.handle(key(KeyCode::Right));
+        assert_eq!(
+            c.handle(KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT)),
+            None
+        );
+        assert_eq!(c.handle(key(KeyCode::Enter)), Some(Some(7)));
     }
 
     fn click(x: u16, y: u16) -> MouseEvent {

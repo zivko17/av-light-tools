@@ -182,14 +182,15 @@ pub fn feeds() -> Feeds {
         default_volume_pct: Some(72.0),
         default_muted: Some(false),
     });
-    let svc = |name: &str, status: &str| ServiceStatus {
+    let svc = |name: &str, status: &str, description: &str| ServiceStatus {
         name: name.into(),
         status: status.into(),
-        description: String::new(),
+        description: description.into(),
     };
     f.audio_services = Slot::Ready(vec![
-        svc("Audiosrv", "Running"),
-        svc("AudioEndpointBuilder", "Running"),
+        svc("Audiosrv", "Running", "Windows Audio"),
+        svc("AudioEndpointBuilder", "Running", "Audio Endpoint Builder"),
+        svc("DanteVSC", "Running", "Dante Virtual Soundcard"),
     ]);
     let mode = |w, h, hz| DisplayMode {
         width: w,

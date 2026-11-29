@@ -209,6 +209,9 @@ impl App {
         if self.tab == Tab::Scan && tab != Tab::Scan {
             self.scan.leave(&mut self.scan_state);
         }
+        if self.tab == Tab::System && tab != Tab::System {
+            self.system.leave();
+        }
         self.tab = tab;
         self.help = false;
     }
@@ -787,6 +790,38 @@ mod tests {
     }
 
     #[test]
+    fn leaving_system_closes_its_boxes() {
+        let mut a = app();
+        let feeds = crate::tui::screens::sample::feeds();
+        a.feeds = feeds;
+        a.handle(key('4'));
+        draw(&mut a, 170, 48);
+        a.handle(code(KeyCode::Down));
+        draw(&mut a, 170, 48);
+        a.handle(key('k'));
+        assert!(draw(&mut a, 170, 48).contains("Close process?"));
+        // A click on a header tab leaves System: the dialog is cancelled.
+        let s = draw(&mut a, 170, 48);
+        let header = s.lines().next().unwrap();
+        let at = header[..header.find("EDID").unwrap()].chars().count();
+        a.handle(mouse(MouseEventKind::Down(MouseButton::Left), at, 0));
+        assert_eq!(a.tab(), Tab::Edid);
+        a.handle(key('4'));
+        let s = draw(&mut a, 170, 48);
+        assert!(!s.contains("Close process?"), "{s}");
+        assert!(!a.text_focus());
+        // A palette jump closes an overlay too.
+        a.handle(key('i'));
+        assert!(draw(&mut a, 170, 48).contains("REPORTS"));
+        a.handle(ctrl_p());
+        typed(&mut a, "home");
+        a.handle(code(KeyCode::Enter));
+        assert_eq!(a.tab(), Tab::Home);
+        a.handle(key('4'));
+        assert!(!draw(&mut a, 170, 48).contains("REPORTS"));
+    }
+
+    #[test]
     fn palette_system_actions() {
         let mut a = app();
         a.handle(ctrl_p());
@@ -934,6 +969,7 @@ mod tests {
         assert!(a.handle(code(KeyCode::Enter)).is_empty());
         assert!(!draw(&mut a, 170, 48).contains("Quit avlt?"));
         a.handle(key('q'));
+        draw(&mut a, 170, 48);
         assert!(a.handle(key('3')).is_empty(), "the dialog takes the keys");
         assert_eq!(a.tab(), Tab::Home);
         assert_eq!(a.handle(key('y')), vec![Effect::Quit]);

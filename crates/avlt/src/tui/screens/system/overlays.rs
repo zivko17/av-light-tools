@@ -6,7 +6,8 @@ use std::time::Instant;
 
 use avlt_core::sys::display::{pick_mode, refresh_rates, resolutions};
 use avlt_core::sys::format::{Level, freed_text};
-use avlt_core::sys::model::{CleanStatus, Display, DisplayMode};
+use avlt_core::sys::is_dante_service;
+use avlt_core::sys::model::{CleanStatus, Display, DisplayMode, ServiceStatus};
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Margin, Position, Rect};
@@ -94,20 +95,28 @@ impl SystemScreen {
                 _ => {}
             },
             Overlay::Services => {
-                let names: Vec<String> = feeds
-                    .audio_services
-                    .ready()
-                    .map(|l| l.iter().map(|s| s.name.clone()).collect())
-                    .unwrap_or_default();
+                let list = feeds.audio_services.ready().map_or(&[][..], Vec::as_slice);
+                self.sync_service(list);
                 match key.code {
                     KeyCode::Esc => self.overlay = None,
                     KeyCode::Enter => {
-                        if let Some(name) = self.overlay_list.selected().and_then(|i| names.get(i))
-                        {
-                            self.ask_restart(name.clone(), cx);
+                        // By name: the list is read again every few seconds.
+                        let svc = self
+                            .service_sel
+                            .as_ref()
+                            .and_then(|n| list.iter().find(|s| &s.name == n));
+                        if let Some(svc) = svc {
+                            self.ask_restart(svc, cx);
                         }
                     }
-                    _ => move_list(&mut self.overlay_list, key.code, names.len()),
+                    code => {
+                        move_list(&mut self.overlay_list, code, list.len());
+                        self.service_sel = self
+                            .overlay_list
+                            .selected()
+                            .and_then(|i| list.get(i))
+                            .map(|s| s.name.clone());
+                    }
                 }
             }
             Overlay::Mode(step) => self.mode_key(key, step, feeds, cx),
@@ -139,18 +148,50 @@ impl SystemScreen {
     }
 
     /// Enter on a service: "Restart …?" as administrator, else the offer to relaunch.
-    fn ask_restart(&mut self, name: String, cx: &mut Cx) {
+    /// Keeps the services list on the selected service (by name) while the list is read
+    /// again; a service that went away leaves the row where it was.
+    fn sync_service(&mut self, list: &[ServiceStatus]) {
+        let pos = self
+            .service_sel
+            .as_ref()
+            .and_then(|n| list.iter().position(|s| &s.name == n));
+        match pos {
+            Some(p) => self.overlay_list.select(Some(p)),
+            None => self.overlay_list.clamp(list.len()),
+        }
+        self.service_sel = self
+            .overlay_list
+            .selected()
+            .and_then(|i| list.get(i))
+            .map(|s| s.name.clone());
+    }
+
+    /// Enter on a service: "Restart …?" (named as Windows shows it, and with what stops)
+    /// as administrator, else the offer to relaunch.
+    fn ask_restart(&mut self, svc: &ServiceStatus, cx: &mut Cx) {
         if self.restart.is_running() {
             cx.notice = Some(notice("A service restart is running", Some(Level::Warn)));
             return;
         }
+        let name = svc.name.clone();
+        let shown = if svc.description.trim().is_empty() {
+            name.clone()
+        } else {
+            svc.description.clone()
+        };
+        let fg = |t: &str| Line::styled(t.to_string(), Style::new().fg(FG));
+        let dim = |t: String| Line::styled(t, Style::new().fg(DIM));
         self.confirm = Some(if cx.admin {
+            let mut lines = vec![dim(format!("Service {name}"))];
+            if is_dante_service(&name) {
+                lines.push(fg("Dante network audio drops while it restarts,"));
+                lines.push(fg("and Dante Virtual Soundcard may lose clocking."));
+            } else {
+                lines.push(fg("Audio stops for a moment."));
+            }
             Confirm::new(
-                format!("Restart {name}?"),
-                vec![Line::styled(
-                    "Audio stops for a moment.",
-                    Style::new().fg(FG),
-                )],
+                format!("Restart {shown}?"),
+                lines,
                 "Restart",
                 SysAction::RestartService(name),
             )
@@ -159,7 +200,7 @@ impl SystemScreen {
                 "Administrator required",
                 vec![
                     Line::styled(
-                        format!("Restarting {name} needs administrator rights."),
+                        format!("Restarting {shown} needs administrator rights."),
                         Style::new().fg(FG),
                     ),
                     Line::styled(
@@ -405,6 +446,7 @@ impl SystemScreen {
         if list.is_empty() {
             return f.render_widget(Paragraph::new(dim_line("No audio services found")), inner);
         }
+        self.sync_service(list);
         let rows: Vec<Row> = list
             .iter()
             .map(|svc| {

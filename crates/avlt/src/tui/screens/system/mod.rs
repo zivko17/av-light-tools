@@ -138,6 +138,8 @@ pub struct SystemScreen {
     confirm: Option<Confirm<SysAction>>,
     /// The selection in the services and display-mode overlays.
     overlay_list: ListState,
+    /// The selected audio service, by name (the list is read again every few seconds).
+    service_sel: Option<String>,
     /// Where the overlay's list rows were drawn, for clicks, and how many there are.
     overlay_body: Rect,
     overlay_len: usize,
@@ -281,10 +283,15 @@ impl SystemScreen {
     }
 
     /// Keeps the selection on the same PID while samples come and go; when it is gone,
-    /// on the same row (limited to the list), now showing another process.
+    /// on the same row (limited to the list), now showing another process. With no rows
+    /// to show (no sample yet, a failed one, or nothing matching the filter) the PID and
+    /// the row are kept, so the same process is selected again once it shows.
     fn sync(&mut self, feeds: &Feeds) -> Vec<usize> {
         let procs = procs(feeds);
         let visible = procs::visible(procs, self.filter.value(), self.sort);
+        if visible.is_empty() {
+            return visible;
+        }
         let pos = self
             .selected
             .and_then(|pid| visible.iter().position(|&i| procs[i].pid == pid));
@@ -300,6 +307,15 @@ impl SystemScreen {
     fn pid_at_row(&self, procs: &[ProcessInfo], visible: &[usize]) -> Option<u32> {
         let i = *visible.get(self.list.selected()?)?;
         procs.get(i).map(|p| p.pid)
+    }
+
+    /// Leaving the tab: open boxes and dialogs close (as Cancel), the filter field stops
+    /// taking keys, and `k` waits for the table to be drawn again.
+    pub fn leave(&mut self) {
+        self.overlay = None;
+        self.confirm = None;
+        self.filtering = false;
+        self.drawn = None;
     }
 
     /// Palette "Close process": the table, with no overlay or field in the way.
@@ -454,6 +470,14 @@ impl SystemScreen {
         let len = visible.len();
         let page = usize::from(self.table_body.height).max(1);
         match key.code {
+            // Nothing to move over: keep the PID and the row for when rows come back.
+            KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::PageUp
+            | KeyCode::PageDown
+            | KeyCode::Home
+            | KeyCode::End
+                if len == 0 => {}
             KeyCode::Up => self.list.select_prev(len),
             KeyCode::Down => self.list.select_next(len),
             KeyCode::PageUp => self.list.select_page(len, page, false),
@@ -471,7 +495,9 @@ impl SystemScreen {
             _ => {}
         }
         // A move picks the row's process; any other key keeps the PID.
-        self.selected = self.pid_at_row(procs(feeds), &visible);
+        if len > 0 {
+            self.selected = self.pid_at_row(procs(feeds), &visible);
+        }
         self.sync(feeds);
     }
 
@@ -481,9 +507,10 @@ impl SystemScreen {
         let Some(pid) = self.selected else {
             return;
         };
-        // The selection moved (its process vanished) after the last frame: the user has
-        // not seen this one highlighted yet.
-        if self.drawn.is_some_and(|d| d != pid) {
+        // Only the process highlighted in the last frame: not one the selection moved to
+        // since (its process vanished), nor one never drawn (a first or recovered sample
+        // that arrived together with the key, a table hidden by a filter).
+        if self.drawn != Some(pid) {
             cx.notice = Some(notice(
                 "The selection changed: check it and press k again",
                 Some(Level::Warn),
@@ -532,6 +559,7 @@ impl SystemScreen {
         self.overlay = Some(overlay);
         self.overlay_list = ListState::default();
         self.overlay_list.select(Some(0));
+        self.service_sel = None;
     }
 
     /// `x`: the cleanup overlay, analyzing what would be freed (unless a cleanup runs).
@@ -643,6 +671,9 @@ impl SystemScreen {
         }
         let visible = self.sync(feeds);
         let len = visible.len();
+        if len == 0 {
+            return;
+        }
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(row) = self.list.row_at(self.table_body, m.row, len)
