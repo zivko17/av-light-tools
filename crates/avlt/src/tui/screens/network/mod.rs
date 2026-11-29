@@ -194,6 +194,14 @@ impl NetworkScreen {
     /// Shows `pane` (the palette, Home's panels). Jobs of the pane left behind stop.
     pub fn open(&mut self, pane: NetPane) {
         self.sub.selected = pane.index();
+        self.pane_changed();
+    }
+
+    /// After a pane change (key, click, [`NetworkScreen::open`]): fields stop taking
+    /// keys (an unapplied targets edit is dropped) and the hidden pane's jobs stop.
+    fn pane_changed(&mut self) {
+        self.ping.cancel_edit();
+        self.conns.filtering = false;
         self.stop_hidden();
     }
 
@@ -294,6 +302,8 @@ impl NetworkScreen {
     /// pane's job.
     pub fn on_tick(&mut self, now: Instant, feeds: &Feeds, runner: &Runner) {
         self.follow(feeds);
+        // A meter never outlives its selection (the list may have changed under it).
+        self.stop_hidden();
         if !self.adapters_task.is_running() && self.adapters_due.is_none_or(|t| now >= t) {
             self.adapters_due = Some(now + ADAPTERS_EVERY);
             self.adapters_task
@@ -337,7 +347,7 @@ impl NetworkScreen {
             return self.stop_hidden();
         }
         if self.sub.handle(key) {
-            return self.stop_hidden();
+            return self.pane_changed();
         }
         if !self.pane_key(key, feeds, cx) && self.pane().uses_adapter() {
             self.adapter_key(key);
@@ -405,7 +415,7 @@ impl NetworkScreen {
     /// Clicks pick a sub-tab or an adapter; the wheel scrolls the list under it.
     pub fn on_mouse(&mut self, m: MouseEvent, _feeds: &Feeds) {
         if self.sub.on_mouse(m) {
-            return self.stop_hidden();
+            return self.pane_changed();
         }
         let at = Position::new(m.column, m.row);
         if self.list_body.contains(at) {

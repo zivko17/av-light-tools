@@ -17,7 +17,7 @@ use ratatui::widgets::{
 
 use crate::tui::feeds::{Feeds, PingTrack, Slot};
 use crate::tui::screens::scan::{ScanState, empty_text, host_header, host_row, host_widths};
-use crate::tui::screens::{b, dim_line, focused, kv, latency_span, s, slot_line};
+use crate::tui::screens::{b, dim_line, focused, kv, latency_span, rate_text, s, slot_line};
 use crate::tui::theme::{AMBER, BG, BLUE, CYAN, DIM, FAINT, FG, GREEN, MAGENTA, RED, level_color};
 use crate::tui::widgets::{bar, panel};
 
@@ -30,20 +30,6 @@ fn frame(f: &mut Frame, area: Rect, block: Block<'static>, focus: bool) -> Rect 
     let inner = block.inner(area).inner(Margin::new(1, 0));
     f.render_widget(block, area);
     inner
-}
-
-/// Bytes per second as bits: `48.2 Mb/s`, `320 kb/s`.
-pub fn rate_text(bytes_per_s: f64) -> String {
-    let bits = bytes_per_s * 8.0;
-    if bits >= 1e9 {
-        format!("{:.2} Gb/s", bits / 1e9)
-    } else if bits >= 1e6 {
-        format!("{:.1} Mb/s", bits / 1e6)
-    } else if bits >= 1e3 {
-        format!("{:.0} kb/s", bits / 1e3)
-    } else {
-        format!("{bits:.0} b/s")
-    }
 }
 
 /// A size: `2.1 GB`, `410 MB`.
@@ -228,11 +214,11 @@ pub fn traffic(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, marker: Ma
         return f.render_widget(Paragraph::new(line), inner);
     }
     let mbps = |p: Vec<(f64, f64)>| -> Vec<(f64, f64)> {
-        p.into_iter().map(|(x, y)| (x, y * 8.0 / 1e6)).collect()
+        p.into_iter().map(|(x, y)| (x, y / 1e6)).collect()
     };
     let rx = mbps(feeds.rx_hist.points());
     let tx = mbps(feeds.tx_hist.points());
-    let top = (feeds.rx_hist.max().max(feeds.tx_hist.max()) * 8.0 / 1e6 * 1.2)
+    let top = (feeds.rx_hist.max().max(feeds.tx_hist.max()) / 1e6 * 1.2)
         .max(1.0)
         .ceil();
     let chart = Chart::new(vec![

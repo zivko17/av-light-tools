@@ -5,7 +5,6 @@
 
 use std::time::Duration;
 
-use avlt_core::net::format::format_bps;
 use avlt_core::net::model::{Adapter, SpeedSample};
 use avlt_platform::net::TrafficMeter;
 use ratatui::Frame;
@@ -17,7 +16,7 @@ use ratatui::widgets::{Axis, Chart, Dataset, GraphType, Paragraph};
 
 use crate::jobs::{Job, LiveMsg, Runner};
 use crate::tui::feeds::{Feeds, Slot, TRAFFIC_HISTORY, apply_traffic, sample_every};
-use crate::tui::screens::{b, dim_line, s, slot_line};
+use crate::tui::screens::{b, dim_line, rate_text as rate, s, slot_line};
 use crate::tui::theme::{CYAN, DIM, FAINT, FG, GREEN, MAGENTA};
 use crate::tui::widgets::{History, panel};
 
@@ -124,11 +123,6 @@ impl<'a> Source<'a> {
             error: None,
         }
     }
-}
-
-/// A rate in bit/s as `48.20 Mbps`.
-fn rate(bits_per_s: f64) -> String {
-    format_bps(bits_per_s / 8.0).trim().to_string()
 }
 
 pub fn render(

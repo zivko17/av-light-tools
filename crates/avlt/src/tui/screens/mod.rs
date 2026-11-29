@@ -67,6 +67,21 @@ pub fn focused(block: Block<'static>, focus: bool) -> Block<'static> {
     }
 }
 
+/// A rate in bit/s (as [`avlt_core::net::model::SpeedSample`] carries it): `48.2 Mb/s`,
+/// `320 kb/s`. Home and Network both print traffic with it.
+pub fn rate_text(bits_per_s: f64) -> String {
+    let bits = bits_per_s;
+    if bits >= 1e9 {
+        format!("{:.2} Gb/s", bits / 1e9)
+    } else if bits >= 1e6 {
+        format!("{:.1} Mb/s", bits / 1e6)
+    } else if bits >= 1e3 {
+        format!("{:.0} kb/s", bits / 1e3)
+    } else {
+        format!("{bits:.0} b/s")
+    }
+}
+
 /// `text` dimmed, for empty states.
 pub fn dim_line(text: impl Into<String>) -> Line<'static> {
     Line::from(s(text, DIM))

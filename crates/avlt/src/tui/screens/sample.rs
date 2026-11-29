@@ -199,8 +199,8 @@ pub fn feeds() -> Feeds {
     let mut f = Feeds::default();
     f.adapter = Slot::Ready(adapter());
     f.public_ip = Slot::Ready(Some("83.45.112.9".into()));
-    let rx = wave(120, 1.0, 5.0e6, 3.0e6);
-    let tx = wave(120, 4.0, 1.1e6, 0.8e6);
+    let rx = wave(120, 1.0, 40.0e6, 24.0e6);
+    let tx = wave(120, 4.0, 8.8e6, 6.4e6);
     for (r, t) in rx.iter().zip(&tx) {
         f.rx_hist.push(*r);
         f.tx_hist.push(*t);
@@ -208,8 +208,8 @@ pub fn feeds() -> Feeds {
     f.traffic = Some(SpeedSample {
         elapsed_s: 120.0,
         adapter: "Ethernet 2".into(),
-        down_bps: 6.025e6,
-        up_bps: 1.2125e6,
+        down_bps: 48.2e6,
+        up_bps: 9.7e6,
         total_down_bytes: 0,
         total_up_bytes: 0,
     });

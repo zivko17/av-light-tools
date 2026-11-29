@@ -275,7 +275,7 @@ fn hidden_panes_run_nothing() {
     assert!(scr.ping.job.is_none());
     let s = draw(&mut scr, &feeds, 170, 48);
     assert!(s.contains("TRAFFIC · Ethernet 2"), "{s}");
-    assert!(s.contains("RX") && s.contains("6.03 Mbps"), "{s}");
+    assert!(s.contains("RX") && s.contains("48.2 Mb/s"), "{s}");
 }
 
 #[cfg(not(windows))]
@@ -356,6 +356,78 @@ fn info_copies_the_ip() {
     for want in ["(none)", "(automatic)", "DHCP"] {
         assert!(s.contains(want), "missing {want}\n{s}");
     }
+}
+
+#[test]
+fn home_and_network_print_the_same_rate() {
+    let mut feeds = sample::feeds();
+    if let Some(t) = &mut feeds.traffic {
+        t.down_bps = 12.34e6;
+        t.up_bps = 870e3;
+    }
+    let mut a = App::with_feeds(runner(), TuiConfig::default(), false, feeds);
+    let home = crate::tui::test_util::draw(&mut a, 170, 48);
+    a.network_mut().fill_sample(&sample::feeds());
+    app_key(&mut a, ch('2'));
+    a.network_mut().open(NetPane::Traffic);
+    let net = crate::tui::test_util::draw(&mut a, 170, 48);
+    for want in ["12.3 Mb/s", "870 kb/s"] {
+        assert!(home.contains(want), "Home lacks {want}\n{home}");
+        assert!(net.contains(want), "Network lacks {want}\n{net}");
+    }
+    // One unit label for rates (link speeds keep `1 Gbps`, as on Home).
+    let rates = net.lines().find(|l| l.contains("▼ RX")).unwrap_or("");
+    assert!(rates.contains("peak") && !rates.contains("bps"), "{rates}");
+}
+
+#[test]
+fn pane_change_closes_fields() {
+    let (r, feeds) = (runner(), Feeds::default());
+    let mut scr = NetworkScreen::default();
+    scr.open(NetPane::Ping);
+    press(&mut scr, &feeds, &r, &[ch('a'), ch('x')]);
+    assert!(scr.text_focus());
+    scr.open(NetPane::Connections);
+    assert!(!scr.text_focus());
+    assert_eq!(
+        scr.ping.hosts_text(),
+        "8.8.8.8, 1.1.1.1",
+        "the edit is dropped"
+    );
+    press(&mut scr, &feeds, &r, &[ch('/')]);
+    assert!(scr.text_focus());
+    // A click on a sub-tab title (row 0 of the screen) also closes the filter.
+    draw(&mut scr, &feeds, 170, 48);
+    let click = ratatui::crossterm::event::MouseEvent {
+        kind: ratatui::crossterm::event::MouseEventKind::Down(
+            ratatui::crossterm::event::MouseButton::Left,
+        ),
+        column: 2,
+        row: 0,
+        modifiers: KeyModifiers::NONE,
+    };
+    scr.on_mouse(click, &feeds);
+    assert_eq!(scr.pane(), NetPane::Info);
+    assert!(!scr.text_focus());
+}
+
+#[cfg(not(windows))]
+#[test]
+fn meter_never_outlives_its_selection() {
+    let (r, feeds) = (runner(), sample::feeds());
+    let mut scr = NetworkScreen::default();
+    scr.follow(&feeds);
+    scr.set_adapters(Slot::Ready(sample::network_adapters()));
+    scr.open(NetPane::Traffic);
+    press(&mut scr, &feeds, &r, &[key(KeyCode::Down)]);
+    scr.on_tick(Instant::now(), &feeds, &r);
+    assert_eq!(scr.traffic.running_for(), Some("Dante Primary"));
+    // The list is read again without Dante: the selection lands on the default adapter,
+    // whose traffic is the feed's; the next tick stops the meter.
+    scr.set_adapters(Slot::Ready(vec![sample::adapter()]));
+    assert_eq!(scr.selected_name(), Some("Ethernet 2"));
+    scr.on_tick(Instant::now(), &feeds, &r);
+    assert!(scr.traffic.running_for().is_none());
 }
 
 #[test]
