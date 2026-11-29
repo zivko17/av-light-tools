@@ -96,6 +96,9 @@ pub struct Telemetry {
     /// Local time of the sample, `HH:mm:ss`.
     pub time: String,
     pub cpu_pct: f64,
+    /// Load 0-100 of each logical CPU, in `sysinfo` order; empty when unavailable.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cpu_per_core: Vec<f64>,
     pub ram_used_bytes: u64,
     pub ram_total_bytes: u64,
     pub ram_pct: f64,
@@ -433,6 +436,32 @@ pub struct SearchHit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sample_telemetry(cpu_per_core: Vec<f64>) -> Telemetry {
+        Telemetry {
+            time: "12:00:00".into(),
+            cpu_pct: 1.0,
+            cpu_per_core,
+            ram_used_bytes: 1,
+            ram_total_bytes: 2,
+            ram_pct: 50.0,
+            gpu_pct: None,
+            disk_used_bytes: 1,
+            disk_total_bytes: 2,
+            disk_pct: 50.0,
+            net_adapter: None,
+            net_down_bytes_per_s: 0.0,
+            net_up_bytes_per_s: 0.0,
+        }
+    }
+
+    #[test]
+    fn telemetry_json_omits_empty_cores() {
+        let empty = serde_json::to_value(sample_telemetry(vec![])).unwrap();
+        assert!(empty.get("cpu_per_core").is_none());
+        let some = serde_json::to_value(sample_telemetry(vec![10.0, 20.0])).unwrap();
+        assert_eq!(some["cpu_per_core"], serde_json::json!([10.0, 20.0]));
+    }
 
     #[test]
     fn clean_status_follows_cleanup_ps1() {
