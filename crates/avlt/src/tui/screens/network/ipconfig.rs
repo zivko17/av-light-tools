@@ -189,6 +189,47 @@ fn wrapped(text: &str, color: ratatui::style::Color) -> Vec<Line<'static>> {
         .collect()
 }
 
+/// `before`, then the adapter name quoted and followed by `after` (`?`), as dialog
+/// lines in [`FG`]. The quoted name is one segment, exactly as it will be applied
+/// (spaces kept); too long for the dialog, it loses its middle, never its end.
+fn named_lines(before: &str, name: &str, after: &str) -> Vec<Line<'static>> {
+    let mut lines = wrap(before, DIALOG_TEXT_W);
+    let quotes = 2 + after.chars().count();
+    let seg = format!(
+        "'{}'{after}",
+        ellipsize_middle(name, DIALOG_TEXT_W.saturating_sub(quotes))
+    );
+    let seg_w = seg.chars().count();
+    match lines.last_mut() {
+        Some(last) if last.chars().count() + 1 + seg_w <= DIALOG_TEXT_W => {
+            last.push(' ');
+            last.push_str(&seg);
+        }
+        _ => lines.push(seg),
+    }
+    lines
+        .into_iter()
+        .map(|l| Line::styled(l, Style::new().fg(FG)))
+        .collect()
+}
+
+/// `text` in at most `width` chars: the start and the end with `…` between them.
+fn ellipsize_middle(text: &str, width: usize) -> String {
+    let n = text.chars().count();
+    if n <= width {
+        return text.to_string();
+    }
+    if width == 0 {
+        return String::new();
+    }
+    let keep = width - 1;
+    let head = keep.div_ceil(2);
+    let tail = keep - head;
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(n - tail).collect();
+    format!("{start}…{end}")
+}
+
 /// The dialog that offers to start avlt again as administrator; `what` needs it.
 fn relaunch_dialog(what: &str) -> Confirm<IpAction> {
     let mut lines = wrapped(&format!("{what} needs administrator rights."), FG);
@@ -336,7 +377,7 @@ impl IpConfigPane {
         let mut lines = Vec::new();
         let (title, label, action) = match p {
             Pending::Set(target) => {
-                lines.extend(wrapped(&format!("Set {target} on '{name}'?"), FG));
+                lines.extend(named_lines(&format!("Set {target} on"), &name, "?"));
                 (
                     "Change the IP configuration?",
                     "Apply",
@@ -347,10 +388,8 @@ impl IpConfigPane {
                 )
             }
             Pending::Restart => {
-                lines.extend(wrapped(
-                    &format!("Restart adapter '{name}'? Its connections drop for a few seconds."),
-                    FG,
-                ));
+                lines.extend(named_lines("Restart adapter", &name, "?"));
+                lines.extend(wrapped("Its connections drop for a few seconds.", FG));
                 (
                     "Restart adapter?",
                     "Restart",
@@ -567,6 +606,13 @@ impl IpConfigPane {
         if self.flush.is_running() {
             return;
         }
+        if self.changing() {
+            cx.notice = Some(Notice {
+                text: "A network change is running: flush DNS after it".into(),
+                level: None,
+            });
+            return;
+        }
         let flush = self.ops.flush;
         self.flush.start(run(cx.runner, move |_| flush()));
     }
@@ -731,4 +777,29 @@ fn render_change(f: &mut Frame, area: Rect, c: &IpChange) {
         None,
     ));
     render_rows(f, rows, &[], &list);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ellipsize_keeps_both_ends() {
+        assert_eq!(ellipsize_middle("Ethernet  2", 20), "Ethernet  2");
+        assert_eq!(ellipsize_middle("abcdefghij", 5), "ab…ij");
+        assert_eq!(ellipsize_middle("abcdefghij", 6), "abc…ij");
+        assert_eq!(ellipsize_middle("abc", 0), "");
+    }
+
+    #[test]
+    fn long_name_is_one_segment_cut_in_the_middle() {
+        let name = format!("Start {} End", "x".repeat(80));
+        let lines: Vec<String> = named_lines("Restart adapter", &name, "?")
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let seg = lines.iter().find(|l| l.starts_with("'Start")).unwrap();
+        assert!(seg.ends_with(" End'?") && seg.contains('…'), "{seg}");
+        assert_eq!(seg.chars().count(), DIALOG_TEXT_W);
+    }
 }

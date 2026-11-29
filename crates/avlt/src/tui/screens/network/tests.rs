@@ -698,6 +698,66 @@ mod changes {
     }
 
     #[test]
+    fn dialog_names_the_adapter_verbatim() {
+        let r = runner();
+        let mut scr = ip_screen(IpOps {
+            find_adapter: |n| Ok(named(n)),
+            ..inert()
+        });
+        scr.ipconf.form.form.fields[2] =
+            crate::tui::widgets::Field::text("Adapter").with_value("Ethernet  2");
+        let mut c = cx(&r, true);
+        for k in [key(KeyCode::Enter), ch('R')] {
+            send(&mut scr, &mut c, &[k]);
+            wait_for(&mut scr, |s| s.ipconf.confirm.is_some());
+            let lines: Vec<String> = scr.ipconf.confirm.as_ref().map_or(Vec::new(), |d| {
+                d.lines.iter().map(ToString::to_string).collect()
+            });
+            assert!(
+                lines.iter().any(|l| l.contains("'Ethernet  2'?")),
+                "{lines:?}"
+            );
+            send(&mut scr, &mut c, &[key(KeyCode::Esc)]);
+        }
+    }
+
+    static FLUSH_BLOCKED: AtomicUsize = AtomicUsize::new(0);
+    static FLUSH_RELEASE: AtomicBool = AtomicBool::new(false);
+
+    #[test]
+    fn flush_waits_for_a_change() {
+        let r = runner();
+        let mut scr = ip_screen(IpOps {
+            apply: |_, _| {
+                let end = Instant::now() + Duration::from_secs(5);
+                while !FLUSH_RELEASE.load(SeqCst) && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Ok(())
+            },
+            flush: || {
+                FLUSH_BLOCKED.fetch_add(1, SeqCst);
+                Ok(())
+            },
+            ..inert()
+        });
+        let mut c = cx(&r, true);
+        send(&mut scr, &mut c, &[key(KeyCode::Enter)]);
+        wait_for(&mut scr, |s| s.ipconf.confirm.is_some());
+        draw(&mut scr, &Feeds::default(), 170, 48);
+        send(&mut scr, &mut c, &[ch('y')]);
+        assert!(scr.busy());
+        let mut c = cx(&r, true);
+        send(&mut scr, &mut c, &[ch('F')]);
+        let n = c.notice.clone().expect("a notice");
+        assert_eq!(n.level, None, "dim");
+        assert!(n.text.contains("network change"), "{}", n.text);
+        FLUSH_RELEASE.store(true, SeqCst);
+        wait_for(&mut scr, |s| !s.busy());
+        assert_eq!(FLUSH_BLOCKED.load(SeqCst), 0, "not flushed");
+    }
+
+    #[test]
     fn ipconfig_profiles_cycle() {
         let r = runner();
         let mut scr = ip_screen(inert());
