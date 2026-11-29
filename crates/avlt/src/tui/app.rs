@@ -116,6 +116,26 @@ pub struct Notice {
     pub level: Option<Level>,
 }
 
+impl Notice {
+    /// How much it matters: `Bad` > `Warn` > `Good` > a plain message.
+    pub fn severity(&self) -> u8 {
+        match self.level {
+            None => 0,
+            Some(Level::Good) => 1,
+            Some(Level::Warn) => 2,
+            Some(Level::Bad) => 3,
+        }
+    }
+
+    /// The more severe of two notices; on a tie, `later`.
+    pub fn most_severe(earlier: Option<Notice>, later: Option<Notice>) -> Option<Notice> {
+        match (earlier, later) {
+            (Some(e), Some(l)) => Some(if e.severity() > l.severity() { e } else { l }),
+            (e, l) => l.or(e),
+        }
+    }
+}
+
 /// What a screen gets when it handles an event: the runner to start jobs, whether the
 /// process is elevated, and where to put effects and a notice.
 pub struct Cx<'a> {
@@ -132,6 +152,10 @@ pub struct App {
     tab: Tab,
     /// The `?` overlay is open.
     help: bool,
+    /// [`App::handle`] is running, and a notice was already posted in it: see
+    /// [`App::post`].
+    in_event: bool,
+    posted: bool,
     /// "Quit avlt?" (or "Relaunch as administrator?"), asked when `q` (or a relaunch)
     /// comes while jobs run.
     confirm_quit: Option<Confirm<Effect>>,
@@ -180,6 +204,8 @@ impl App {
             admin,
             tab: Tab::Home,
             help: false,
+            in_event: false,
+            posted: false,
             confirm_quit: None,
             palette: Palette::new(),
             marker: graph_marker(config.graphs, wt_session),
@@ -359,6 +385,20 @@ impl App {
         ));
     }
 
+    /// Shows a screen's notice. Several in one event (two jobs ending together): the
+    /// most severe stays, so a failure is never hidden behind a success.
+    fn post(&mut self, n: Notice) {
+        if self.in_event && self.posted {
+            let cur = self.notice.take().map(|(c, _)| c);
+            if let Some(keep) = Notice::most_severe(cur, Some(n)) {
+                self.notice = Some((keep, Instant::now()));
+            }
+        } else {
+            self.notice = Some((n, Instant::now()));
+        }
+        self.posted = self.in_event;
+    }
+
     fn current_notice(&self) -> Option<&Notice> {
         self.notice
             .as_ref()
@@ -376,29 +416,31 @@ impl App {
     /// Applies one event; returns what the main loop must do.
     pub fn handle(&mut self, ev: Event) -> Vec<Effect> {
         let mut fx = Vec::new();
+        self.in_event = true;
+        self.posted = false;
         // Every event (a `Wake` above all) brings the jobs' new results in.
         self.feeds.poll();
         self.scan_state.follow_adapter(&self.feeds.adapter);
         self.scan_state.poll();
         self.scan.poll(&mut self.scan_state);
         if let Some(n) = self.network.poll() {
-            self.notice = Some((n, Instant::now()));
+            self.post(n);
         }
         self.network.follow(&self.feeds);
         if let Some(n) = self.system.poll() {
-            self.notice = Some((n, Instant::now()));
+            self.post(n);
         }
         if let Some(n) = self.audio.poll() {
-            self.notice = Some((n, Instant::now()));
+            self.post(n);
         }
         if let Some(n) = self.video.poll() {
-            self.notice = Some((n, Instant::now()));
+            self.post(n);
         }
         if let Some(n) = self.edid.poll() {
-            self.notice = Some((n, Instant::now()));
+            self.post(n);
         }
         if let Some(n) = self.tools.poll(&self.runner) {
-            self.notice = Some((n, Instant::now()));
+            self.post(n);
         }
         self.edid.follow(&self.feeds);
         // A job that ends can open a screen dialog (an IP change's "Set …?"): never under
@@ -411,7 +453,7 @@ impl App {
                 self.feeds.on_tick(Instant::now(), &self.runner);
                 // The timer counts on every tab.
                 if let Some(n) = self.tools.on_tick(Instant::now(), &self.runner) {
-                    self.notice = Some((n, Instant::now()));
+                    self.post(n);
                 }
                 if self.tab == Tab::Network {
                     self.network
@@ -439,6 +481,8 @@ impl App {
             Event::Key(_) | Event::Resize(..) | Event::Wake | Event::InputError(_) => {}
         }
         self.close_help_under_focus();
+        self.in_event = false;
+        self.posted = false;
         fx
     }
 
@@ -578,7 +622,7 @@ impl App {
             }
         }
         if let Some(n) = notice {
-            self.notice = Some((n, Instant::now()));
+            self.post(n);
         }
     }
 
@@ -702,13 +746,10 @@ impl App {
             Target::Action(Action::FlushDns) => {
                 self.set_tab(Tab::Network);
                 self.network.open(NetPane::IpConfig);
-                self.notice = Some((
-                    Notice {
-                        text: "Press F to flush the DNS cache".into(),
-                        level: None,
-                    },
-                    Instant::now(),
-                ));
+                self.post(Notice {
+                    text: "Press F to flush the DNS cache".into(),
+                    level: None,
+                });
             }
             Target::Action(Action::RestartAdapter) => {
                 self.set_tab(Tab::Network);
@@ -1761,6 +1802,132 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         a.handle(key('?'));
         assert!(a.handle(key('q')).is_empty());
         assert!(draw(&mut a, 170, 48).contains("Quit avlt?"));
+    }
+
+    fn n(text: &str, level: Option<Level>) -> Notice {
+        Notice {
+            text: text.into(),
+            level,
+        }
+    }
+
+    #[test]
+    fn most_severe_notice() {
+        let pick = |a, b| Notice::most_severe(a, b).map(|n: Notice| n.text);
+        let bad = || Some(n("bad", Some(Level::Bad)));
+        let warn = || Some(n("warn", Some(Level::Warn)));
+        let good = || Some(n("good", Some(Level::Good)));
+        let plain = || Some(n("plain", None));
+        assert_eq!(pick(bad(), good()).as_deref(), Some("bad"));
+        assert_eq!(pick(good(), bad()).as_deref(), Some("bad"));
+        assert_eq!(pick(warn(), good()).as_deref(), Some("warn"));
+        assert_eq!(pick(plain(), good()).as_deref(), Some("good"));
+        assert_eq!(pick(good(), plain()).as_deref(), Some("good"));
+        assert_eq!(pick(None, plain()).as_deref(), Some("plain"));
+        assert_eq!(pick(warn(), None).as_deref(), Some("warn"));
+        assert_eq!(pick(None, None), None);
+        // A tie: the later one.
+        let later = Some(n("later", Some(Level::Good)));
+        assert_eq!(pick(good(), later).as_deref(), Some("later"));
+    }
+
+    /// Notices posted in one event: the most severe stays. The next event starts afresh.
+    #[test]
+    fn one_event_keeps_the_most_severe_notice() {
+        let mut a = app();
+        a.in_event = true;
+        a.post(n("Cannot restart the service: denied", Some(Level::Bad)));
+        a.post(n("NDI Studio Monitor started", Some(Level::Good)));
+        a.post(n("3 matches", None));
+        a.post(n("Mode set; restart needed", Some(Level::Warn)));
+        assert_eq!(
+            a.current_notice().map(|n| n.text.as_str()),
+            Some("Cannot restart the service: denied")
+        );
+        a.in_event = false;
+        // A later event replaces it, even with a milder one.
+        a.handle(Event::Wake);
+        a.in_event = true;
+        a.posted = false;
+        a.post(n("Copied", Some(Level::Good)));
+        assert_eq!(a.current_notice().map(|n| n.text.as_str()), Some("Copied"));
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("Copied"), "{s}");
+    }
+
+    /// Two jobs end before the same event: a failed service restart (Audio) and a mode
+    /// change that worked (Video, polled after it). The failure stays on screen.
+    #[test]
+    fn failure_wins_over_a_later_success() {
+        use crate::tui::screens::display_mode::ModeOps;
+        use crate::tui::screens::sample;
+        use crate::tui::screens::services::ServicesOps;
+        use crate::tui::test_util::draw_with;
+        use avlt_core::sys::model::ModeChange;
+
+        let mut a = app();
+        let feeds = sample::feeds();
+        let r = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
+        let mut cx = Cx {
+            runner: &r,
+            admin: true,
+            effects: Vec::new(),
+            notice: None,
+        };
+        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        let y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+
+        let svc = &mut a.audio_mut().services;
+        use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+        static RESTARTED: AtomicBool = AtomicBool::new(false);
+        static CHANGED: AtomicBool = AtomicBool::new(false);
+        svc.ops = ServicesOps {
+            restart: |_| {
+                RESTARTED.store(true, SeqCst);
+                Err(avlt_core::Error::Other("access denied".into()))
+            },
+        };
+        svc.reset();
+        svc.handle(enter, &feeds, &mut cx);
+        draw_with(170, 48, |f| {
+            svc.render(f, f.area(), &feeds, true);
+            svc.render_dialog(f, f.area());
+        });
+        svc.handle(y, &feeds, &mut cx);
+        assert!(svc.busy());
+
+        let mode = &mut a.video_mut().mode;
+        mode.ops = ModeOps {
+            set_mode: |device, mode, _| {
+                CHANGED.store(true, SeqCst);
+                Ok(ModeChange {
+                    device_name: device.into(),
+                    mode,
+                    test_only: false,
+                    restart_required: false,
+                })
+            },
+        };
+        mode.open(None);
+        for _ in 0..3 {
+            mode.handle(enter, &feeds, &mut cx);
+        }
+        draw_with(170, 48, |f| mode.render(f, f.area(), &feeds));
+        mode.handle(y, &feeds, &mut cx);
+        assert!(mode.busy());
+
+        let end = Instant::now() + Duration::from_secs(5);
+        while !(RESTARTED.load(SeqCst) && CHANGED.load(SeqCst)) {
+            assert!(Instant::now() < end, "timed out");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // Both results are in once the doubles return; one event polls them.
+        std::thread::sleep(Duration::from_millis(100));
+        a.handle(Event::Wake);
+        assert!(!a.audio().services.busy() && !a.video().mode.busy());
+        let shown = a.current_notice().cloned().unwrap();
+        assert_eq!(shown.level, Some(Level::Bad), "{shown:?}");
+        assert!(shown.text.contains("access denied"), "{shown:?}");
     }
 
     /// A screen's "Relaunch as administrator" goes straight out when idle; while jobs run

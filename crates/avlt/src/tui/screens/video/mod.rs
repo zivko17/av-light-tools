@@ -251,7 +251,8 @@ impl VideoScreen {
             self.monitors_due = true;
         }
         let ndi = self.ndi.poll();
-        mode.or(ndi)
+        // Both at once: the more severe (a failed mode change over an NDI success).
+        Notice::most_severe(ndi, mode)
     }
 
     pub fn handle(&mut self, key: KeyEvent, feeds: &Feeds, cx: &mut Cx) {
