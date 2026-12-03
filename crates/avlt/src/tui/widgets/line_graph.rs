@@ -93,6 +93,8 @@ impl Widget for LineGraph<'_> {
         let mut lost = vec![false; w * h];
 
         for s in &self.series {
+            // The largest value this series puts in each cell decides its colour.
+            let mut peak = vec![f64::NEG_INFINITY; w * h];
             let vals = fit(s.values, cols);
             let take = vals.len().min(cols);
             let vals = &vals[vals.len() - take..];
@@ -133,9 +135,11 @@ impl Widget for LineGraph<'_> {
                     } else {
                         1 << sy
                     };
-                    colors[cy * w + cx] = Some(match s.color {
+                    let k = cy * w + cx;
+                    peak[k] = peak[k].max(v);
+                    colors[k] = Some(match s.color {
                         SeriesColor::Fixed(c) => c,
-                        SeriesColor::ByLatency => level_color(latency_level(v)),
+                        SeriesColor::ByLatency => level_color(latency_level(peak[k])),
                     });
                 }
             }
@@ -305,7 +309,8 @@ mod tests {
 
     #[test]
     fn by_latency_colours_cells() {
-        let v = [1.0, 20.0, 40.0];
+        // Two cells of two samples: a spike then a low one, and a low one then a medium one.
+        let v = [40.0, 1.0, 1.0, 20.0];
         let g = LineGraph {
             series: vec![Series {
                 values: &v,
@@ -323,7 +328,11 @@ mod tests {
                 .unwrap()
                 .fg
         };
-        assert_eq!(fg(0), crate::tui::theme::GREEN);
-        assert_eq!(fg(1), crate::tui::theme::RED); // cell holds 20 and 40: the larger decides
+        assert_eq!(
+            fg(0),
+            crate::tui::theme::RED,
+            "the spike decides, though a low sample follows"
+        );
+        assert_eq!(fg(1), crate::tui::theme::AMBER);
     }
 }
