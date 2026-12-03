@@ -219,9 +219,9 @@ fn home_audio_panel_opens_outputs() {
     app_key(&mut a, ch('a'));
     assert_eq!(a.audio().focus(), AudioFocus::Services);
     app_key(&mut a, ch('1'));
-    // Home at full width: Network, Traffic, Latency, System, Audio.
+    // Home: Network, Latency, System, Audio.
     crate::tui::test_util::draw(&mut a, 170, 48);
-    for _ in 0..4 {
+    for _ in 0..3 {
         app_key(&mut a, key(KeyCode::Tab));
     }
     app_key(&mut a, key(KeyCode::Enter));

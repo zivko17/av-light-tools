@@ -140,9 +140,9 @@ fn home_video_panel_opens_displays() {
     app_key(&mut a, ch('6'));
     a.video_mut().open(VideoPane::NdiLaunch);
     app_key(&mut a, ch('1'));
-    // Home at full width: Network, Traffic, Latency, System, Audio, Video.
+    // Home: Network, Latency, System, Audio, Video.
     crate::tui::test_util::draw(&mut a, 170, 48);
-    for _ in 0..5 {
+    for _ in 0..4 {
         app_key(&mut a, key(KeyCode::Tab));
     }
     app_key(&mut a, key(KeyCode::Enter));

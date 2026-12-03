@@ -185,7 +185,7 @@ pub struct App {
     marker: Marker,
     /// The live data the screens read (always running; not counted by [`App::busy`]).
     feeds: Feeds,
-    /// The session's scan, shown by Home and Scan.
+    /// The session's scan, shown by the Scan tab.
     scan_state: ScanState,
     home: HomeScreen,
     network: NetworkScreen,
@@ -231,6 +231,8 @@ impl App {
         tools.set_visible(visibility::visible_tools(&config));
         let mut video = VideoScreen::default();
         video.set_ndi(feeds.ndi_on);
+        let mut home = HomeScreen::default();
+        home.set_visible(visibility::visible_home(&config));
         App {
             runner,
             admin,
@@ -246,7 +248,7 @@ impl App {
             marker: graph_marker(config.graphs, wt_session),
             feeds,
             scan_state,
-            home: HomeScreen::default(),
+            home,
             network: NetworkScreen::default(),
             scan: ScanScreen::default(),
             system: SystemScreen::default(),
@@ -286,6 +288,8 @@ impl App {
         let ndi = visibility::ndi_on(&self.config);
         self.feeds.set_ndi(ndi, &self.runner);
         self.video.set_ndi(ndi);
+        self.home
+            .set_visible(visibility::visible_home(&self.config));
         refresh_palette_base(&mut self.palette, &self.config);
         if !visibility::tab_visible(&self.config, self.tab) {
             self.set_tab(Tab::Home);
@@ -644,7 +648,7 @@ impl App {
         };
         let mut goto = None;
         match self.tab {
-            Tab::Home => goto = self.home.handle(k, &mut self.scan_state, &mut cx),
+            Tab::Home => goto = self.home.handle(k),
             Tab::Network => self.network.handle(k, &self.feeds, &mut cx),
             Tab::Scan => self.scan.handle(k, &mut self.scan_state, &mut cx),
             Tab::System => goto = self.system.handle(k, &self.feeds, &mut cx),
@@ -1003,8 +1007,7 @@ impl App {
         );
         match self.tab {
             Tab::Home => {
-                self.home
-                    .render(f, body, &self.scan_state, &self.feeds, self.marker);
+                self.home.render(f, body, &self.feeds, self.marker);
             }
             Tab::Network => self.network.render(f, body, &self.feeds, self.marker),
             Tab::Scan => {

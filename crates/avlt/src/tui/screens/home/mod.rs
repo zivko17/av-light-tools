@@ -1,10 +1,9 @@
-//! Tab 1: the live dashboard. Eight panels read the shared feeds and the session's scan;
-//! `Tab` moves the focus, `Enter` opens the focused panel's tab, `s` scans.
+//! Tab 1: the live dashboard. Seven monitoring panels read the shared feeds; `Tab` moves
+//! the focus over the shown ones, `Enter` opens the focused panel's tab.
 //!
-//! Layout: from [`FULL_COLS`] the mockup's three rows (Network, Traffic, Latency /
-//! System, Audio, Video / Scan, EDID); narrower, two columns (Network+Latency,
-//! System+Audio, Video+EDID) with Scan across, and Traffic folded into Network's
-//! sparklines.
+//! Layout: from [`FULL_COLS`] three rows (Network, Latency / System, Audio, Video /
+//! Traffic, EDID); narrower, four (Network+Latency, System+Audio, Video+EDID, Traffic).
+//! Panels switched off in `[tui.home]` drop out and the rest reflow to fill the space.
 
 mod panels;
 
@@ -12,41 +11,55 @@ use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::symbols::Marker;
+use ratatui::widgets::Paragraph;
 
-use super::scan::{ScanState, start_scan};
-use crate::tui::app::{Cx, Tab};
+use crate::tui::app::Tab;
 use crate::tui::feeds::Feeds;
 use crate::tui::screen::Screen;
-use crate::tui::theme::FULL_COLS;
+use crate::tui::theme::{DIM, FULL_COLS};
 
-/// Height of the first two rows in the full layout.
+/// Height of a row when the area allows.
 const ROW_H: u16 = 14;
+
+/// Shown when no panel is.
+pub const EMPTY: &str = "All panels are hidden — press , to choose";
 
 /// The panels, in focus order.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HomePanel {
     #[default]
     Network,
-    Traffic,
     Latency,
     System,
     Audio,
     Video,
-    Scan,
+    Traffic,
     Edid,
 }
 
 impl HomePanel {
-    const ALL: [HomePanel; 8] = [
+    pub const ALL: [HomePanel; 7] = [
         HomePanel::Network,
-        HomePanel::Traffic,
         HomePanel::Latency,
         HomePanel::System,
         HomePanel::Audio,
         HomePanel::Video,
-        HomePanel::Scan,
+        HomePanel::Traffic,
         HomePanel::Edid,
     ];
+
+    /// The panel's key in `[tui.home]`.
+    pub fn key(self) -> &'static str {
+        match self {
+            HomePanel::Network => "network",
+            HomePanel::Latency => "latency",
+            HomePanel::System => "system",
+            HomePanel::Audio => "audio",
+            HomePanel::Video => "video",
+            HomePanel::Traffic => "traffic",
+            HomePanel::Edid => "edid",
+        }
+    }
 
     /// The tab with the panel's detail.
     pub fn tab(self) -> Tab {
@@ -55,48 +68,66 @@ impl HomePanel {
             HomePanel::System => Tab::System,
             HomePanel::Audio => Tab::Audio,
             HomePanel::Video => Tab::Video,
-            HomePanel::Scan => Tab::Scan,
             HomePanel::Edid => Tab::Edid,
         }
     }
 }
 
-/// The dashboard's state: which panel has the focus, and where each was drawn.
-#[derive(Default)]
+/// The dashboard's state: which panel has the focus, which are shown, and where each
+/// was drawn.
 pub struct HomeScreen {
     pub focus: HomePanel,
+    visible: Vec<HomePanel>,
     areas: Vec<(Rect, HomePanel)>,
-    /// The last draw used the narrow layout (no Traffic panel).
-    narrow: bool,
+}
+
+impl Default for HomeScreen {
+    fn default() -> Self {
+        HomeScreen {
+            focus: HomePanel::default(),
+            visible: HomePanel::ALL.to_vec(),
+            areas: Vec::new(),
+        }
+    }
 }
 
 impl Screen for HomeScreen {
     fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
-        &[("Tab", "panel"), ("⏎", "open"), ("s", "scan")]
+        &[("Tab", "panel"), ("⏎", "open")]
     }
 }
 
 impl HomeScreen {
-    /// Moves the focus by `step` panels, skipping Traffic when it is not drawn.
+    /// Sets the shown panels (in focus order); a hidden focus moves to the first shown.
+    pub fn set_visible(&mut self, panels: Vec<HomePanel>) {
+        self.visible = panels;
+        if !self.visible.contains(&self.focus) {
+            self.focus = self.visible.first().copied().unwrap_or_default();
+        }
+    }
+
+    /// Moves the focus by `step` over the shown panels.
     fn move_focus(&mut self, step: isize) {
-        let shown: Vec<HomePanel> = HomePanel::ALL
-            .into_iter()
-            .filter(|&p| !(self.narrow && p == HomePanel::Traffic))
-            .collect();
-        let n = isize::try_from(shown.len()).unwrap_or(1);
-        let at = shown.iter().position(|&p| p == self.focus).unwrap_or(0);
+        let n = isize::try_from(self.visible.len()).unwrap_or(1);
+        if n == 0 {
+            return;
+        }
+        let at = self
+            .visible
+            .iter()
+            .position(|&p| p == self.focus)
+            .unwrap_or(0);
         let at = isize::try_from(at).unwrap_or(0);
         let next = usize::try_from((at + step).rem_euclid(n)).unwrap_or(0);
-        self.focus = shown.get(next).copied().unwrap_or_default();
+        self.focus = self.visible.get(next).copied().unwrap_or_default();
     }
 
     /// Applies a key; returns the tab to open (`Enter`).
-    pub fn handle(&mut self, key: KeyEvent, state: &mut ScanState, cx: &mut Cx) -> Option<Tab> {
+    pub fn handle(&mut self, key: KeyEvent) -> Option<Tab> {
         match key.code {
             KeyCode::Tab => self.move_focus(1),
             KeyCode::BackTab => self.move_focus(-1),
-            KeyCode::Enter => return Some(self.focus.tab()),
-            KeyCode::Char('s') => start_scan(state, cx),
+            KeyCode::Enter if !self.visible.is_empty() => return Some(self.focus.tab()),
             _ => {}
         }
         None
@@ -113,16 +144,15 @@ impl HomeScreen {
         }
     }
 
-    pub fn render(
-        &mut self,
-        f: &mut Frame,
-        area: Rect,
-        state: &ScanState,
-        feeds: &Feeds,
-        marker: Marker,
-    ) {
-        self.areas = layout(area);
-        self.narrow = area.width < FULL_COLS;
+    pub fn render(&mut self, f: &mut Frame, area: Rect, feeds: &Feeds, marker: Marker) {
+        self.areas = layout(area, &self.visible);
+        if self.areas.is_empty() {
+            f.render_widget(
+                Paragraph::new(EMPTY).style(ratatui::style::Style::new().fg(DIM)),
+                area,
+            );
+            return;
+        }
         for &(r, p) in &self.areas {
             let focus = p == self.focus;
             match p {
@@ -132,77 +162,68 @@ impl HomeScreen {
                 HomePanel::System => panels::system(f, r, feeds, focus),
                 HomePanel::Audio => panels::audio(f, r, feeds, focus),
                 HomePanel::Video => panels::video(f, r, feeds, focus),
-                HomePanel::Scan => panels::scan(f, r, state, focus),
                 HomePanel::Edid => panels::edid(f, r, feeds, focus),
             }
         }
     }
 }
 
-/// Where each panel goes in `area`.
-fn layout(area: Rect) -> Vec<(Rect, HomePanel)> {
+/// Where each shown panel goes in `area`: hidden panels drop out, a row's panels split
+/// it evenly (Traffic and EDID 62/38 when both are shown), empty rows vanish, and the
+/// last row fills to the bottom.
+fn layout(area: Rect, visible: &[HomePanel]) -> Vec<(Rect, HomePanel)> {
     use HomePanel as P;
-    if area.width >= FULL_COLS {
-        // Two rows of 14 when the height allows, the rest for Scan and EDID.
-        let h = ROW_H.min(area.height.saturating_sub(6) / 2);
-        let [r1, r2, r3] = Layout::vertical([
-            Constraint::Length(h),
-            Constraint::Length(h),
-            Constraint::Fill(1),
-        ])
-        .areas(area);
-        let [net, traf, lat] = Layout::horizontal([
-            Constraint::Percentage(34),
-            Constraint::Percentage(38),
-            Constraint::Percentage(28),
-        ])
-        .areas(r1);
-        let [sys, aud, vid] = Layout::horizontal([
-            Constraint::Percentage(34),
-            Constraint::Percentage(33),
-            Constraint::Percentage(33),
-        ])
-        .areas(r2);
-        let [scan, edid] =
-            Layout::horizontal([Constraint::Percentage(62), Constraint::Percentage(38)]).areas(r3);
-        vec![
-            (net, P::Network),
-            (traf, P::Traffic),
-            (lat, P::Latency),
-            (sys, P::System),
-            (aud, P::Audio),
-            (vid, P::Video),
-            (scan, P::Scan),
-            (edid, P::Edid),
+    let plan: &[&[HomePanel]] = if area.width >= FULL_COLS {
+        &[
+            &[P::Network, P::Latency],
+            &[P::System, P::Audio, P::Video],
+            &[P::Traffic, P::Edid],
         ]
     } else {
-        let h = ROW_H.min(area.height.saturating_sub(6) / 3);
-        let [r1, r2, r3, r4] = Layout::vertical([
-            Constraint::Length(h),
-            Constraint::Length(h),
-            Constraint::Length(h),
-            Constraint::Fill(1),
-        ])
-        .areas(area);
-        let halves = |r: Rect| {
-            let [a, b] =
-                Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .areas(r);
-            (a, b)
-        };
-        let (net, lat) = halves(r1);
-        let (sys, aud) = halves(r2);
-        let (vid, edid) = halves(r3);
-        vec![
-            (net, P::Network),
-            (lat, P::Latency),
-            (sys, P::System),
-            (aud, P::Audio),
-            (vid, P::Video),
-            (edid, P::Edid),
-            (r4, P::Scan),
+        &[
+            &[P::Network, P::Latency],
+            &[P::System, P::Audio],
+            &[P::Video, P::Edid],
+            &[P::Traffic],
         ]
+    };
+    let rows: Vec<Vec<HomePanel>> = plan
+        .iter()
+        .map(|row| {
+            row.iter()
+                .copied()
+                .filter(|p| visible.contains(p))
+                .collect::<Vec<_>>()
+        })
+        .filter(|row| !row.is_empty())
+        .collect();
+    let Ok(n) = u16::try_from(rows.len()) else {
+        return Vec::new();
+    };
+    if n == 0 {
+        return Vec::new();
     }
+    let h = ROW_H.min(area.height / n);
+    let constraints = (0..rows.len()).map(|i| {
+        if i + 1 == rows.len() {
+            Constraint::Fill(1)
+        } else {
+            Constraint::Length(h)
+        }
+    });
+    let bands = Layout::vertical(constraints).split(area);
+    let mut out = Vec::new();
+    for (row, band) in rows.iter().zip(bands.iter()) {
+        let widths: Vec<Constraint> = if row.as_slice() == [P::Traffic, P::Edid] {
+            vec![Constraint::Percentage(62), Constraint::Percentage(38)]
+        } else {
+            let k = u32::try_from(row.len()).unwrap_or(1);
+            row.iter().map(|_| Constraint::Ratio(1, k)).collect()
+        };
+        let cells = Layout::horizontal(widths).split(*band);
+        out.extend(cells.iter().copied().zip(row.iter().copied()));
+    }
+    out
 }
 
 #[cfg(test)]

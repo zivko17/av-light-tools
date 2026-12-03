@@ -5,6 +5,7 @@ use avlt_core::config::TuiConfig;
 
 use super::app::Tab;
 use super::palette::{Action, Target};
+use super::screens::home::HomePanel;
 use super::screens::tools::Tool;
 use super::screens::video::VideoPane;
 
@@ -32,6 +33,14 @@ pub fn visible_tabs(cfg: &TuiConfig) -> Vec<Tab> {
     Tab::ALL
         .into_iter()
         .filter(|&t| tab_visible(cfg, t))
+        .collect()
+}
+
+/// The Home panels shown (`[tui.home]`), in focus order.
+pub fn visible_home(cfg: &TuiConfig) -> Vec<HomePanel> {
+    HomePanel::ALL
+        .into_iter()
+        .filter(|p| cfg.home.get(p.key()).unwrap_or(true))
         .collect()
 }
 

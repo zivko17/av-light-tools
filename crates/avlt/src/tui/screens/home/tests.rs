@@ -20,7 +20,7 @@ fn code(code: KeyCode) -> Event {
 }
 
 const TITLES: [&str; 7] = [
-    "NETWORK", "LATENCY", "SYSTEM", "AUDIO", "VIDEO", "SCAN", "EDID",
+    "NETWORK", "LATENCY", "SYSTEM", "AUDIO", "VIDEO", "TRAFFIC", "EDID",
 ];
 
 #[test]
@@ -32,7 +32,6 @@ fn home_renders_with_failed_feeds() {
             assert!(s.contains(t), "{t} missing at {w}×{h}\n{s}");
         }
         assert!(s.contains(UNSUPPORTED), "{s}");
-        assert_eq!(s.contains("TRAFFIC"), w >= 140, "{s}");
     }
 }
 
@@ -42,15 +41,12 @@ fn home_renders_loading_feeds() {
     for (w, h) in [(100, 30), (139, 40), (170, 48), (240, 70)] {
         let s = draw(&mut a, w, h);
         assert!(s.contains("…"), "{s}");
-        assert!(s.contains("Reading network adapter…"), "{s}");
-        assert!(!s.contains("No network adapter with IPv4"), "{s}");
     }
 }
 
 #[test]
 fn home_renders_sample_data() {
     let mut a = app(sample::feeds());
-    *a.scan_state_mut() = sample::scan_state();
     let s = draw(&mut a, 170, 48);
     for want in [
         "192.168.1.42",
@@ -58,8 +54,6 @@ fn home_renders_sample_data() {
         "3840×2160 @ 60",
         "TRAFFIC · Ethernet 2",
         "Gateway",
-        "router-foh",
-        "SCAN 192.168.1.0/24",
         "DELL U2723QE",
         "DEL 41A9 · 2023",
         "NDI Access Manager",
@@ -67,16 +61,13 @@ fn home_renders_sample_data() {
     ] {
         assert!(s.contains(want), "missing {want:?}\n{s}");
     }
-    // The narrow layout folds Traffic into Network.
-    let s = draw(&mut a, 120, 40);
-    assert!(!s.contains("TRAFFIC") && s.contains("▼ RX"), "{s}");
 }
 
 #[test]
 fn home_enter_opens_detail() {
     let mut a = app(Feeds::default());
     draw(&mut a, 170, 48);
-    for _ in 0..3 {
+    for _ in 0..2 {
         a.handle(code(KeyCode::Tab));
     }
     a.handle(code(KeyCode::Enter));
@@ -92,18 +83,18 @@ fn home_enter_opens_detail() {
 }
 
 #[test]
-fn home_focus_wraps_and_skips_hidden_traffic() {
+fn home_focus_wraps_and_skips_hidden() {
     let mut h = HomeScreen::default();
     h.move_focus(-1);
     assert_eq!(h.focus, HomePanel::Edid);
     h.move_focus(1);
     assert_eq!(h.focus, HomePanel::Network);
     h.move_focus(1);
-    assert_eq!(h.focus, HomePanel::Traffic);
-    h.narrow = true;
+    assert_eq!(h.focus, HomePanel::Latency);
+    h.set_visible(vec![HomePanel::Network, HomePanel::Audio, HomePanel::Edid]);
     h.focus = HomePanel::Network;
     h.move_focus(1);
-    assert_eq!(h.focus, HomePanel::Latency);
+    assert_eq!(h.focus, HomePanel::Audio);
 }
 
 #[test]
@@ -129,25 +120,123 @@ fn home_click_focuses_panel() {
 }
 
 #[test]
-fn home_s_without_adapter_is_a_notice() {
-    let s_key = || Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
-    // Still loading: a plain notice, no warning.
+fn home_has_no_scan() {
     let mut a = app(Feeds::default());
-    assert!(a.handle(s_key()).is_empty());
     let s = draw(&mut a, 170, 48);
-    let footer = s.lines().last().unwrap();
-    assert!(footer.contains("Reading network adapter…"), "{footer}");
-    // Read, but without IPv4: the warning, in the panel and on `s`.
-    let mut feeds = Feeds::default();
-    let mut adapter = sample::adapter();
-    adapter.ipv4.clear();
-    feeds.adapter = crate::tui::feeds::Slot::Ready(adapter);
-    let mut a = app(feeds);
-    a.handle(s_key());
+    assert!(!s.contains("SCAN"), "{s}");
+    let key = Event::Key(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::NONE));
+    assert!(a.handle(key).is_empty());
+    assert!(!a.scan_state_mut().running);
+    assert_eq!(a.tab(), Tab::Home);
+}
+
+#[test]
+fn narrow_home_shows_traffic() {
+    let mut a = app(sample::feeds());
+    let s = draw(&mut a, 130, 40);
+    assert!(s.contains("TRAFFIC"), "{s}");
+}
+
+fn rects(area: Rect, hidden: &[HomePanel]) -> Vec<(Rect, HomePanel)> {
+    let vis: Vec<_> = HomePanel::ALL
+        .into_iter()
+        .filter(|p| !hidden.contains(p))
+        .collect();
+    layout(area, &vis)
+}
+
+fn rect_of(l: &[(Rect, HomePanel)], p: HomePanel) -> Rect {
+    l.iter().find(|(_, q)| *q == p).unwrap().0
+}
+
+#[test]
+fn layout_reflows_hidden_panels() {
+    let area = Rect::new(0, 0, 180, 50);
+    let full = rects(area, &[]);
+    assert_eq!(full.len(), 7);
+    let sys = rect_of(&full, HomePanel::System);
+    assert!(sys.width < 70, "{sys:?}");
+    // Audio hidden: System and Video split row 2 in halves.
+    let l = rects(area, &[HomePanel::Audio]);
+    let (sys, vid) = (
+        rect_of(&l, HomePanel::System),
+        rect_of(&l, HomePanel::Video),
+    );
+    assert_eq!(sys.width + vid.width, 180);
+    assert!(sys.width.abs_diff(vid.width) <= 1, "{sys:?} {vid:?}");
+    assert_eq!(sys.y, vid.y);
+    // Traffic and EDID hidden: two rows, the second fills to the bottom.
+    let l = rects(area, &[HomePanel::Traffic, HomePanel::Edid]);
+    assert_eq!(l.len(), 5);
+    let net = rect_of(&l, HomePanel::Network);
+    let sys = rect_of(&l, HomePanel::System);
+    assert_eq!(net.height, 14);
+    assert_eq!(sys.y + sys.height, 50);
+    // Traffic alone fills its row; with EDID it keeps 62/38.
+    let l = rects(area, &[HomePanel::Edid]);
+    assert_eq!(rect_of(&l, HomePanel::Traffic).width, 180);
+    let t = rect_of(&full, HomePanel::Traffic);
+    let e = rect_of(&full, HomePanel::Edid);
+    assert_eq!(t.width, 112);
+    assert_eq!(e.width, 68);
+    // A whole row hidden vanishes.
+    let l = rects(
+        area,
+        &[HomePanel::System, HomePanel::Audio, HomePanel::Video],
+    );
+    assert_eq!(rect_of(&l, HomePanel::Traffic).y, 14);
+}
+
+#[test]
+fn narrow_layout_rows() {
+    let l = rects(Rect::new(0, 0, 130, 60), &[]);
+    let t = rect_of(&l, HomePanel::Traffic);
+    assert_eq!((t.x, t.width, t.y + t.height), (0, 130, 60));
+    let v = rect_of(&l, HomePanel::Video);
+    let e = rect_of(&l, HomePanel::Edid);
+    assert_eq!(v.y, e.y);
+}
+
+#[test]
+fn hiding_current_panel_moves_focus() {
+    let mut h = HomeScreen {
+        focus: HomePanel::Audio,
+        ..Default::default()
+    };
+    h.set_visible(
+        HomePanel::ALL
+            .into_iter()
+            .filter(|&p| p != HomePanel::Audio)
+            .collect(),
+    );
+    assert_eq!(h.focus, HomePanel::Network);
+}
+
+#[test]
+fn all_panels_hidden_message() {
+    let mut a = app(Feeds::default());
+    let mut cfg = crate::tui::test_util::all_on();
+    for k in avlt_core::config::HomePanels::KEYS {
+        cfg.home.set(k, false);
+    }
+    a.apply_config(cfg);
     let s = draw(&mut a, 170, 48);
-    let footer = s.lines().last().unwrap();
-    assert!(footer.contains("No network adapter with IPv4"), "{footer}");
-    assert_eq!(s.matches("No network adapter with IPv4").count(), 2, "{s}");
+    assert!(
+        s.contains("All panels are hidden — press , to choose"),
+        "{s}"
+    );
+    assert!(a.handle(code(KeyCode::Enter)).is_empty());
+    assert_eq!(a.tab(), Tab::Home);
+}
+
+#[test]
+fn video_without_ndi_has_no_ndi_line() {
+    let mut cfg = crate::tui::test_util::all_on();
+    cfg.tools.set("ndi", false);
+    let runner = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
+    let mut a = App::with_feeds(runner, cfg, false, sample::feeds());
+    let s = draw(&mut a, 170, 48);
+    assert!(!s.contains("NDI"), "{s}");
 }
 
 #[test]

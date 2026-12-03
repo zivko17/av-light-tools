@@ -1,7 +1,5 @@
-//! One function per Home panel. Each reads only the feeds (or the scan) and draws a
+//! One function per Home panel. Each reads only the feeds and draws a
 //! `Failed` feed as its message in [`DIM`] and a `Loading` one as `…`.
-
-use std::time::Instant;
 
 use avlt_core::edid::check::Severity;
 use avlt_core::net::format::format_link_speed;
@@ -12,12 +10,11 @@ use ratatui::style::{Color, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Axis, Block, Chart, Dataset, GraphType, LegendPosition, Paragraph, Sparkline, Table,
+    Axis, Block, Chart, Dataset, GraphType, LegendPosition, Paragraph, Sparkline,
 };
 
 use crate::tui::feeds::{EdidSummary, Feeds, PingTrack, Slot};
 use crate::tui::screens::network::edit::wrap;
-use crate::tui::screens::scan::{ScanState, empty_text, host_header, host_row, host_widths};
 use crate::tui::screens::{b, dim_line, focused, kv, latency_span, rate_text, s, slot_line};
 use crate::tui::theme::{AMBER, BG, BLUE, CYAN, DIM, FAINT, FG, GREEN, MAGENTA, RED, level_color};
 use crate::tui::widgets::{bar, panel};
@@ -511,41 +508,6 @@ pub fn video(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
         }
     }
     f.render_widget(Paragraph::new(lines), inner);
-}
-
-/// `2 min ago`, `<1 min ago`.
-fn ago(t: Instant) -> String {
-    let m = t.elapsed().as_secs() / 60;
-    if m == 0 {
-        "<1 min ago".into()
-    } else {
-        format!("{m} min ago")
-    }
-}
-
-pub fn scan(f: &mut Frame, area: Rect, state: &ScanState, focus: bool) {
-    let title = match state.target_text() {
-        Some(t) => format!("SCAN {t}"),
-        None => "SCAN".to_string(),
-    };
-    let n = state.rows.len();
-    let hint = if state.running {
-        let (d, t) = state.progress;
-        format!("{n} hosts · scanning {d}/{t} · 3 view all")
-    } else if let Some(t) = state.finished {
-        format!("{n} hosts · {} · 3 view all", ago(t))
-    } else {
-        "3 view all".to_string()
-    };
-    let inner = frame(f, area, panel(&title, GREEN, Some(&hint)), focus);
-    if let Some(line) = empty_text(state) {
-        return f.render_widget(Paragraph::new(line), inner);
-    }
-    let rows: Vec<_> = state.rows.iter().map(|r| host_row(r, false)).collect();
-    f.render_widget(
-        Table::new(rows, host_widths(false)).header(host_header(false)),
-        inner,
-    );
 }
 
 pub fn edid(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {

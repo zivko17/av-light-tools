@@ -15,7 +15,7 @@ use ratatui::crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, Mous
 use ratatui::layout::Rect;
 
 pub use state::{HostRow, ScanState};
-pub use view::{empty_text, host_header, host_row, host_widths, ms_text};
+pub use view::ms_text;
 
 use crate::jobs::{Job, Runner};
 use crate::tui::app::{Cx, Effect, Notice};
