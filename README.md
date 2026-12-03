@@ -110,9 +110,9 @@ always restored on exit.
 
 ![Tools](docs/tui/tools.png)
 
-The 14 calculators and NDI are **off by default** (the `avlt calc` and `avlt ndi` commands always work). Turn them on in Settings, Tools section, or in the `[tui.tools]` table of `avlt.toml`. While NDI is off, avlt does not poll NDI at all, and its panel on Home and its pane on Video are hidden.
+The 14 calculators and NDI are **off by default** (the `avlt calc` and `avlt ndi` commands always work). Turn them on in Settings, Tools section, or in the `[tui.tools]` table of `avlt.toml`. While NDI is off, avlt does not poll NDI at all, and the NDI section of the Home Video panel and the NDI panes on the Video tab are hidden.
 
-**Settings**: press `,` (or `Ctrl+P` and pick Settings) from any screen. Sections: Home panels, Tabs, Tools, Latency targets and Appearance (graph style). `Space` toggles, `Tab` / `Shift+Tab` changes section, `Esc` closes. Changes apply at once and are saved to `avlt.toml`; if there is none yet, the first change creates it next to `avlt.exe` (which turns on portable mode, see below). Settings only affect the terminal UI, never the CLI commands. The Home tab and Settings can never be hidden; if you hide a tab, `,` brings it back.
+**Settings**: press `,` (or `Ctrl+P` and pick Settings) from any screen. Sections: Home panels, Tabs, Tools, Latency targets and Appearance (graph style). `Space` toggles, `Tab` / `Shift+Tab` changes section, `Esc` closes. In Latency targets, `a` adds a host or IP, `Enter` edits the selected one and `d` deletes it. Changes apply at once and are saved to `avlt.toml`; if there is none yet, the first change creates it next to `avlt.exe` (which turns on portable mode, see below). Settings only affect the terminal UI, never the CLI commands. The Home tab and Settings can never be hidden; if you hide a tab, `,` brings it back.
 
 ![Settings](docs/tui/settings.png)
 
@@ -120,7 +120,7 @@ Global keys (each screen lists its own in the footer):
 
 | Key | Action |
 |-----|--------|
-| `1`-`8` | Switch tab (or click its name) |
+| `1`-`8` | Switch tab (or click its name); the digits count the visible tabs, so hiding one renumbers the rest |
 | `Ctrl+P`, `:` | Command palette: jump to a tab, host, display or command |
 | `,` | Settings (not while a text field has focus) |
 | `?` | Help for the current screen |
@@ -143,7 +143,7 @@ Main keys of the screens (the footer always shows the ones that apply):
 In a form field, letters are text: `q` types a `q`. `Esc` leaves the field, and
 `Ctrl+C` always quits.
 
-The Settings screen writes these optional tables of `avlt.toml` (you can also edit them by hand; every key is optional and missing keys use the defaults):
+The Settings screen writes these optional tables of `avlt.toml` (you can also edit them by hand; every key is optional and missing keys use the defaults). Keys of the `[tui]` table:
 
 | Key | Meaning |
 |-----|---------|
