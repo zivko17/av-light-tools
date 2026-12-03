@@ -30,14 +30,104 @@ pub struct Config {
     pub tui: TuiConfig,
 }
 
+/// Latency target used when `[tui] watch` is unset.
+pub const DEFAULT_WATCH: &str = "1.1.1.1";
+
 /// Settings of the terminal UI.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TuiConfig {
-    /// Latency targets shown on Home (default: gateway + 1.1.1.1).
-    pub watch: Vec<String>,
+    /// Latency targets shown on Home (unset: gateway + 1.1.1.1; empty: gateway only).
+    pub watch: Option<Vec<String>>,
     /// Graph style override (default: braille in Windows Terminal, block elsewhere).
     pub graphs: Option<GraphStyle>,
+    /// Which Home panels are shown.
+    pub home: HomePanels,
+    /// Which tabs are shown.
+    pub tabs: TabSet,
+    /// Which tools are shown on the Tools tab.
+    pub tools: ToolSet,
+}
+
+impl TuiConfig {
+    /// The configured latency targets, trimmed and without blanks
+    /// (unset: [`DEFAULT_WATCH`]).
+    pub fn watch_list(&self) -> Vec<String> {
+        match &self.watch {
+            None => vec![DEFAULT_WATCH.to_string()],
+            Some(v) => v
+                .iter()
+                .map(|h| h.trim().to_string())
+                .filter(|h| !h.is_empty())
+                .collect(),
+        }
+    }
+}
+
+/// Defines a table of on/off switches with `KEYS`, `get` and `set`.
+macro_rules! switches {
+    ($(#[$meta:meta])* $name:ident { $($field:ident: $default:expr),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+        #[serde(default, deny_unknown_fields)]
+        pub struct $name {
+            $(pub $field: bool,)+
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                $name { $($field: $default,)+ }
+            }
+        }
+
+        impl $name {
+            /// Field names in declaration order.
+            pub const KEYS: &'static [&'static str] = &[$(stringify!($field)),+];
+
+            /// Value of the switch `key` (`None` for an unknown key).
+            pub fn get(&self, key: &str) -> Option<bool> {
+                match key {
+                    $(stringify!($field) => Some(self.$field),)+
+                    _ => None,
+                }
+            }
+
+            /// Sets the switch `key`; returns false for an unknown key.
+            pub fn set(&mut self, key: &str, on: bool) -> bool {
+                match key {
+                    $(stringify!($field) => self.$field = on,)+
+                    _ => return false,
+                }
+                true
+            }
+        }
+    };
+}
+
+switches! {
+    /// Panels of the Home screen.
+    HomePanels {
+        network: true, latency: true, system: true, audio: true,
+        video: true, traffic: true, edid: true,
+    }
+}
+
+switches! {
+    /// Tabs of the TUI.
+    TabSet {
+        network: true, scan: true, system: true, audio: true,
+        video: true, edid: true, tools: true,
+    }
+}
+
+switches! {
+    /// Tools of the Tools tab.
+    ToolSet {
+        subnet: false, screen: false, ledwall: false, bitrate: false, avoip: false,
+        projector: false, pixelpitch: false, brightness: false, viewangle: false,
+        camera: false, audiobw: false, speaker: false, cable: false, dsp: false,
+        media: true, ndi: false, backup: true, search: true, weather: true, timer: true,
+    }
 }
 
 /// How the TUI draws its graphs.
@@ -46,6 +136,16 @@ pub struct TuiConfig {
 pub enum GraphStyle {
     Braille,
     Block,
+}
+
+impl GraphStyle {
+    /// The value used in `avlt.toml`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GraphStyle::Braille => "braille",
+            GraphStyle::Block => "block",
+        }
+    }
 }
 
 /// A static IPv4 profile.
@@ -127,6 +227,102 @@ impl Config {
     }
 }
 
+/// Result of [`save_tui`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SaveOutcome {
+    /// An existing `avlt.toml` was updated.
+    Updated,
+    /// `avlt.toml` did not exist and was created.
+    Created,
+}
+
+/// Writes `tui` into `exe_dir/avlt.toml` as the `[tui]` section, keeping comments and
+/// every other part of the file. Refuses (writing nothing) when the file does not parse.
+pub fn save_tui(exe_dir: &Path, tui: &TuiConfig) -> Result<SaveOutcome> {
+    use toml_edit::{Array, DocumentMut, Item, Table, value};
+
+    let path = exe_dir.join(CONFIG_FILE);
+    let (mut doc, outcome) = match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            let doc = text
+                .parse::<DocumentMut>()
+                .map_err(|e| Error::InvalidInput(format!("{}: {e}", path.display())))?;
+            (doc, SaveOutcome::Updated)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            (DocumentMut::new(), SaveOutcome::Created)
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let bad = || Error::InvalidInput(format!("{}: `tui` is not a table", path.display()));
+
+    if !doc.contains_key("tui") {
+        doc["tui"] = Item::Table(Table::new());
+    }
+    let table = doc["tui"].as_table_mut().ok_or_else(bad)?;
+    table.set_implicit(false);
+
+    match &tui.watch {
+        Some(list) => {
+            let arr: Array = list.iter().map(String::as_str).collect();
+            table["watch"] = value(arr);
+        }
+        None => {
+            table.remove("watch");
+        }
+    }
+    match tui.graphs {
+        Some(g) => table["graphs"] = value(g.as_str()),
+        None => {
+            table.remove("graphs");
+        }
+    }
+
+    let sections: [(&str, &[&str], Vec<bool>); 3] = [
+        (
+            "home",
+            HomePanels::KEYS,
+            HomePanels::KEYS
+                .iter()
+                .map(|k| tui.home.get(k) == Some(true))
+                .collect(),
+        ),
+        (
+            "tabs",
+            TabSet::KEYS,
+            TabSet::KEYS
+                .iter()
+                .map(|k| tui.tabs.get(k) == Some(true))
+                .collect(),
+        ),
+        (
+            "tools",
+            ToolSet::KEYS,
+            ToolSet::KEYS
+                .iter()
+                .map(|k| tui.tools.get(k) == Some(true))
+                .collect(),
+        ),
+    ];
+    for (name, keys, values) in sections {
+        if !table.get(name).is_some_and(Item::is_table) {
+            table.insert(name, Item::Table(Table::new()));
+        }
+        let sub = table[name].as_table_mut().ok_or_else(bad)?;
+        for (k, v) in keys.iter().zip(values) {
+            sub[*k] = value(v);
+        }
+    }
+
+    let tmp = exe_dir.join(format!("{CONFIG_FILE}.tmp"));
+    std::fs::write(&tmp, doc.to_string())?;
+    if let Err(e) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
+    }
+    Ok(outcome)
+}
+
 /// Portable mode: `avlt.toml` or an `_OUTPUT` folder exists next to the executable.
 pub fn is_portable(exe_dir: &Path) -> bool {
     exe_dir.join(CONFIG_FILE).is_file() || exe_dir.join(PORTABLE_OUTPUT_DIR).is_dir()
@@ -203,7 +399,10 @@ gateway = "10.0.0.1"
         let cfg: Config =
             toml::from_str("[tui]\nwatch = [\"192.168.1.20\", \"resolume\"]\ngraphs = \"block\"\n")
                 .unwrap();
-        assert_eq!(cfg.tui.watch, ["192.168.1.20", "resolume"]);
+        assert_eq!(
+            cfg.tui.watch,
+            Some(vec!["192.168.1.20".to_string(), "resolume".to_string()])
+        );
         assert_eq!(cfg.tui.graphs, Some(GraphStyle::Block));
     }
 
@@ -211,7 +410,7 @@ gateway = "10.0.0.1"
     fn tui_section_is_optional() {
         let cfg: Config = toml::from_str("weather_city = \"Ibiza\"\n").unwrap();
         assert_eq!(cfg.tui, TuiConfig::default());
-        assert!(cfg.tui.watch.is_empty());
+        assert_eq!(cfg.tui.watch, None);
         assert_eq!(cfg.tui.graphs, None);
     }
 
@@ -247,5 +446,115 @@ gateway = "10.0.0.1"
         };
         assert_eq!(rel.output_dir(exe, false, Some(docs)), exe.join("out"));
         assert_eq!(rel.output_dir(exe, true, None), exe.join("out"));
+    }
+
+    #[test]
+    fn tui_defaults_hide_calculators_and_ndi() {
+        let t = TuiConfig::default();
+        assert!(t.home.traffic && t.tabs.audio && t.tools.media && t.tools.timer);
+        assert!(!t.tools.subnet && !t.tools.dsp && !t.tools.ndi);
+        assert_eq!(t.watch_list(), ["1.1.1.1"]);
+    }
+
+    #[test]
+    fn tui_tables_parse_and_reject_typos() {
+        let c: Config =
+            toml::from_str("[tui.tabs]\naudio = false\n[tui.tools]\nndi = true\n").unwrap();
+        assert!(!c.tui.tabs.audio && c.tui.tools.ndi && c.tui.tabs.video);
+        assert!(toml::from_str::<Config>("[tui.tabs]\naudoi = false\n").is_err());
+    }
+
+    #[test]
+    fn empty_watch_means_gateway_only() {
+        let c: Config = toml::from_str("[tui]\nwatch = []\n").unwrap();
+        assert!(c.tui.watch_list().is_empty());
+    }
+
+    #[test]
+    fn watch_list_trims_and_drops_blanks() {
+        let t = TuiConfig {
+            watch: Some(vec![" a ".into(), "  ".into(), "b".into()]),
+            ..TuiConfig::default()
+        };
+        assert_eq!(t.watch_list(), ["a", "b"]);
+    }
+
+    #[test]
+    fn keys_get_set_roundtrip() {
+        let mut t = ToolSet::default();
+        assert_eq!(ToolSet::KEYS.len(), 20);
+        assert_eq!(HomePanels::KEYS.len(), 7);
+        assert_eq!(TabSet::KEYS.len(), 7);
+        assert!(t.set("ndi", true));
+        assert_eq!(t.get("ndi"), Some(true));
+        assert!(!t.set("nope", true));
+        assert_eq!(t.get("nope"), None);
+        for k in ToolSet::KEYS {
+            assert!(t.get(k).is_some(), "{k}");
+        }
+    }
+
+    fn sample_tui() -> TuiConfig {
+        let mut t = TuiConfig {
+            watch: Some(vec!["10.0.0.1".into()]),
+            graphs: Some(GraphStyle::Block),
+            ..TuiConfig::default()
+        };
+        t.tabs.audio = false;
+        t.tools.dsp = true;
+        t.home.edid = false;
+        t
+    }
+
+    #[test]
+    fn save_creates_file_and_loads_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let tui = sample_tui();
+        assert_eq!(save_tui(dir.path(), &tui).unwrap(), SaveOutcome::Created);
+        assert_eq!(Config::load(dir.path()).unwrap().tui, tui);
+        assert_eq!(save_tui(dir.path(), &tui).unwrap(), SaveOutcome::Updated);
+        assert!(!dir.path().join("avlt.toml.tmp").exists());
+    }
+
+    #[test]
+    fn save_keeps_comments_and_other_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            "# my notes\niface = \"Ethernet 2\"  # wired\n\n[ip_profiles.\"stage\"]\naddress = \"10.10.0.50/16\"\n",
+        )
+        .unwrap();
+        let tui = sample_tui();
+        assert_eq!(save_tui(dir.path(), &tui).unwrap(), SaveOutcome::Updated);
+        let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
+        assert!(text.contains("# my notes"), "{text}");
+        assert!(text.contains("# wired"), "{text}");
+        assert!(text.contains("[ip_profiles.\"stage\"]"), "{text}");
+        let cfg = Config::load(dir.path()).unwrap();
+        assert_eq!(cfg.iface.as_deref(), Some("Ethernet 2"));
+        assert_eq!(cfg.tui, tui);
+    }
+
+    #[test]
+    fn save_unset_watch_and_graphs_removes_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            "[tui]\nwatch = [\"a\"]\ngraphs = \"block\"\n",
+        )
+        .unwrap();
+        save_tui(dir.path(), &TuiConfig::default()).unwrap();
+        let cfg = Config::load(dir.path()).unwrap();
+        assert_eq!(cfg.tui.watch, None);
+        assert_eq!(cfg.tui.graphs, None);
+    }
+
+    #[test]
+    fn save_refuses_unparsable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        std::fs::write(&path, "iface = \n").unwrap();
+        assert!(save_tui(dir.path(), &TuiConfig::default()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"iface = \n");
     }
 }

@@ -40,8 +40,6 @@ pub const PING_HISTORY: usize = 60;
 /// CPU samples kept by the CPU graph.
 pub const CPU_HISTORY: usize = 150;
 
-/// Fallback latency target after the gateway.
-const DEFAULT_TARGET: &str = "1.1.1.1";
 /// Processes per top sample: all of them (the System screen sorts and filters).
 const TOP_COUNT: usize = usize::MAX;
 const PUBLIC_IP_TIMEOUT: Duration = Duration::from_secs(3);
@@ -151,13 +149,9 @@ pub struct EdidSummary {
 }
 
 /// The latency targets: the gateway (if any) first, then `[tui] watch`, or 1.1.1.1 when
-/// `watch` is empty. Entries are trimmed and each host appears once.
+/// `watch` is unset (an empty list means the gateway only). Entries are trimmed and each host appears once.
 pub fn watch_targets(cfg: &TuiConfig, gateway: Option<Ipv4Addr>) -> Vec<String> {
-    let extra: Vec<String> = if cfg.watch.is_empty() {
-        vec![DEFAULT_TARGET.to_string()]
-    } else {
-        cfg.watch.iter().map(|h| h.trim().to_string()).collect()
-    };
+    let extra = cfg.watch_list();
     let mut targets: Vec<String> = Vec::new();
     for host in gateway.map(|g| g.to_string()).into_iter().chain(extra) {
         if !host.is_empty() && !targets.contains(&host) {
@@ -619,17 +613,24 @@ mod tests {
         assert_eq!(watch_targets(&cfg, gw), ["192.168.1.1", "1.1.1.1"]);
         assert_eq!(watch_targets(&cfg, None), ["1.1.1.1"]);
         let cfg = TuiConfig {
-            watch: vec!["a".into()],
+            watch: Some(vec!["a".into()]),
             ..TuiConfig::default()
         };
         assert_eq!(watch_targets(&cfg, gw), ["192.168.1.1", "a"]);
         assert_eq!(watch_targets(&cfg, None), ["a"]);
         // The gateway is not pinged twice when the config also lists it.
         let cfg = TuiConfig {
-            watch: vec!["192.168.1.1".into(), "a".into(), " a ".into()],
+            watch: Some(vec!["192.168.1.1".into(), "a".into(), " a ".into()]),
             ..TuiConfig::default()
         };
         assert_eq!(watch_targets(&cfg, gw), ["192.168.1.1", "a"]);
+        // An empty list means the gateway only (or nothing without one).
+        let cfg = TuiConfig {
+            watch: Some(vec![]),
+            ..TuiConfig::default()
+        };
+        assert_eq!(watch_targets(&cfg, gw), ["192.168.1.1"]);
+        assert!(watch_targets(&cfg, None).is_empty());
     }
 
     fn round(ms: Option<u64>) -> PingRound {
