@@ -12,24 +12,36 @@ use super::app::{Notice, Tab};
 use super::theme::{AMBER, BG, CYAN, DIM, FAINT, FG, GREEN, MIN_SIZE, SEL, level_color};
 use super::widgets::panel;
 
-/// Keys listed in the footer before the active screen's.
-const FOOTER_LEAD: [(&str, &str); 1] = [("1-8", "tab")];
 /// Keys listed in the footer after the active screen's.
-const FOOTER_KEYS: [(&str, &str); 2] = [("?", "help"), ("q", "quit")];
+const FOOTER_KEYS: [(&str, &str); 3] = [(",", "settings"), ("?", "help"), ("q", "quit")];
 /// The footer while the help is open.
-const HELP_FOOTER: [(&str, &str); 2] = [("Esc", "close"), ("q", "quit")];
+pub const HELP_FOOTER: [(&str, &str); 2] = [("Esc", "close"), ("q", "quit")];
+/// The footer while Settings is open.
+pub const SETTINGS_FOOTER: [(&str, &str); 1] = [("Esc", "close")];
 /// Width of the footer's right side (`Ctrl+P commands `).
 const FOOTER_RIGHT: u16 = 16;
 
-/// The keys that work everywhere, for the `?` help.
-const GLOBAL_KEYS: [(&str, &str); 6] = [
-    ("1-8", "Switch tab (or click its name)"),
-    ("Ctrl+P  :", "Command palette"),
-    ("?", "This help"),
-    ("r", "Refresh live data"),
-    ("q", "Quit (asks first while jobs run)"),
-    ("Ctrl+C", "Quit, even while typing"),
-];
+/// The tab keys for `n` shown tabs: `1-6`, or `1` when only Home is shown.
+pub fn tab_keys(n: usize) -> String {
+    if n <= 1 {
+        "1".to_string()
+    } else {
+        format!("1-{n}")
+    }
+}
+
+/// The keys that work everywhere, for the `?` help (`tabs` = how many tabs are shown).
+fn global_keys(tabs: usize) -> [(String, &'static str); 7] {
+    [
+        (tab_keys(tabs), "Switch tab (or click its name)"),
+        ("Ctrl+P  :".to_string(), "Command palette"),
+        (",".to_string(), "Settings: choose panels, tabs and tools"),
+        ("?".to_string(), "This help"),
+        ("r".to_string(), "Refresh live data"),
+        ("q".to_string(), "Quit (asks first while jobs run)"),
+        ("Ctrl+C".to_string(), "Quit, even while typing"),
+    ]
+}
 
 /// Display width of some spans.
 pub fn line_width(spans: &[Span]) -> u16 {
@@ -106,7 +118,7 @@ pub fn render_header(
     tab_areas
 }
 
-/// The footer: the `notice` if any; otherwise `1-8`, the active screen's `keys`, then `?`
+/// The footer: the `notice` if any; otherwise the tab keys (`tabs` shown), the active screen's `keys`, then `?`
 /// and `q` (or the help's keys while it is open), and `Ctrl+P commands` on the right. The
 /// screen's last keys are left out when they do not fit (all of them are in the help).
 pub fn render_footer(
@@ -114,7 +126,8 @@ pub fn render_footer(
     area: Rect,
     notice: Option<&Notice>,
     keys: &[(&str, &str)],
-    help: bool,
+    tabs: usize,
+    overlay: Option<&[(&str, &str)]>,
 ) {
     if let Some(n) = notice {
         let line = Line::from(vec![
@@ -138,13 +151,15 @@ pub fn render_footer(
             .sum::<u16>()
             + 1
     };
-    let list: Vec<&(&str, &str)> = if help {
-        HELP_FOOTER.iter().collect()
+    let lead = [(tab_keys(tabs), "tab")];
+    let lead: Vec<(&str, &str)> = lead.iter().map(|(k, d)| (k.as_str(), *d)).collect();
+    let list: Vec<&(&str, &str)> = if let Some(o) = overlay {
+        o.iter().collect()
     } else {
         let room = area.width.saturating_sub(FOOTER_RIGHT);
         let mut shown = keys.len();
         loop {
-            let list: Vec<_> = FOOTER_LEAD
+            let list: Vec<_> = lead
                 .iter()
                 .chain(&keys[..shown])
                 .chain(&FOOTER_KEYS)
@@ -173,6 +188,7 @@ pub fn render_help(
     f: &mut Frame,
     body: Rect,
     tab: Tab,
+    tabs: usize,
     screen_keys: &[(&str, &str)],
     marker: Marker,
 ) {
@@ -182,7 +198,10 @@ pub fn render_help(
             Span::styled(d.to_string(), Style::new().fg(FG)),
         ])
     };
-    let mut lines: Vec<Line> = GLOBAL_KEYS.iter().map(|(k, d)| key_line(k, d)).collect();
+    let mut lines: Vec<Line> = global_keys(tabs)
+        .iter()
+        .map(|(k, d)| key_line(k, d))
+        .collect();
     if !screen_keys.is_empty() {
         lines.push(Line::default());
         lines.push(Line::from(Span::styled(

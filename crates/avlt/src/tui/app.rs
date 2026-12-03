@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use avlt_core::config::TuiConfig;
+use avlt_core::config::{SaveOutcome, TuiConfig};
 use avlt_core::sys::format::Level;
 use ratatui::Frame;
 use ratatui::crossterm::event::{
@@ -29,6 +29,7 @@ use super::screens::edid::EdidScreen;
 use super::screens::home::{HomePanel, HomeScreen};
 use super::screens::network::{NetPane, NetworkScreen};
 use super::screens::scan::{ScanScreen, ScanState, start_scan};
+use super::screens::settings::{SettingsOutcome, SettingsScreen};
 use super::screens::system::SystemScreen;
 use super::screens::tools::ToolsScreen;
 use super::screens::video::{VideoPane, VideoScreen};
@@ -165,14 +166,14 @@ pub struct App {
     /// The `[tui]` settings in force.
     config: TuiConfig,
     /// `avlt.toml` could not be read: Settings must not overwrite it.
-    #[allow(dead_code)]
     config_broken: bool,
     /// Where `avlt.toml` lives (set by the main loop; `None` in tests).
-    #[allow(dead_code)]
     config_dir: Option<PathBuf>,
     tab: Tab,
     /// The `?` overlay is open.
     help: bool,
+    /// The Settings overlay.
+    settings: SettingsScreen,
     /// [`App::handle`] is running, and a notice was already posted in it: see
     /// [`App::post`].
     in_event: bool,
@@ -241,6 +242,7 @@ impl App {
             config_dir: None,
             tab: Tab::Home,
             help: false,
+            settings: SettingsScreen::default(),
             in_event: false,
             posted: false,
             confirm_quit: None,
@@ -270,6 +272,11 @@ impl App {
         self.tab
     }
 
+    /// Where Settings saves `avlt.toml` (the main loop passes the executable's folder).
+    pub fn set_config_dir(&mut self, dir: PathBuf) {
+        self.config_dir = Some(dir);
+    }
+
     /// The `[tui]` settings in force.
     #[allow(dead_code)]
     pub fn config(&self) -> &TuiConfig {
@@ -278,7 +285,6 @@ impl App {
 
     /// Puts new settings in force: the palette and header follow them, and the app goes
     /// Home when the current tab is now hidden.
-    #[allow(dead_code)]
     pub fn apply_config(&mut self, cfg: TuiConfig) {
         let wt_session = std::env::var_os("WT_SESSION").is_some();
         self.marker = graph_marker(cfg.graphs, wt_session);
@@ -490,7 +496,7 @@ impl App {
     /// then only `Esc`, `Enter` and `Ctrl+…` act globally (`Esc`/`Enter` close or submit
     /// the field); every other key types.
     pub fn text_focus(&self) -> bool {
-        self.palette.is_open() || self.screen().text_focus()
+        self.palette.is_open() || self.settings.text_focus() || self.screen().text_focus()
     }
 
     /// Applies one event; returns what the main loop must do.
@@ -602,6 +608,9 @@ impl App {
             let answer = dialog.handle(k);
             return self.close_quit_dialog(answer, fx);
         }
+        if self.settings.is_open() {
+            return self.settings_key(k);
+        }
         // The palette took its keys above: this is a field of the screen.
         if self.text_focus() {
             return self.screen_key(k, fx);
@@ -626,6 +635,7 @@ impl App {
             }
             KeyCode::Char(':') => self.open_palette(),
             KeyCode::Char('?') => self.help = true,
+            KeyCode::Char(',') => self.open_settings(),
             KeyCode::Char('q') => self.request_quit(fx),
             KeyCode::Char('r') => {
                 self.feeds.refresh_all(&self.runner);
@@ -635,6 +645,71 @@ impl App {
                 self.edid.refresh();
             }
             _ => self.screen_key(k, fx),
+        }
+    }
+
+    /// A key for the Settings overlay. Out of a text field only plain keys act (as in the
+    /// help); a change is applied and saved.
+    fn settings_key(&mut self, k: KeyEvent) {
+        let altgr = is_altgr(k.modifiers);
+        let ctrl = k.modifiers.contains(KeyModifiers::CONTROL) && !altgr;
+        let alt = k.modifiers.contains(KeyModifiers::ALT) && !altgr;
+        if !self.settings.text_focus() && (ctrl || alt) {
+            return;
+        }
+        let mut cfg = self.config.clone();
+        if self.settings.handle(k, &mut cfg) == SettingsOutcome::Changed {
+            self.settings_changed(cfg);
+        }
+    }
+
+    /// Opens Settings, saying where a first save goes.
+    fn open_settings(&mut self) {
+        self.help = false;
+        let note = if self.config_broken {
+            Some("avlt.toml has an error: changes apply now but are not saved".to_string())
+        } else {
+            self.config_dir
+                .as_ref()
+                .filter(|d| !d.join("avlt.toml").exists())
+                .map(|_| {
+                    "The first change creates avlt.toml next to avlt.exe (portable mode)"
+                        .to_string()
+                })
+        };
+        self.settings.set_note(note);
+        self.settings.open();
+    }
+
+    /// Puts the edited settings in force and writes them to `avlt.toml`, unless it is
+    /// unreadable (then it is left alone) or unwritable (then the change stays for this
+    /// session and a notice says so).
+    fn settings_changed(&mut self, cfg: TuiConfig) {
+        self.apply_config(cfg);
+        if self.config_broken {
+            return self.post(Notice {
+                text: "avlt.toml has an error — fix it before changing settings".to_string(),
+                level: Some(Level::Bad),
+            });
+        }
+        let Some(dir) = &self.config_dir else {
+            return;
+        };
+        match avlt_core::config::save_tui(dir, &self.config) {
+            Ok(SaveOutcome::Created) => {
+                self.settings.set_note(None);
+                self.post(Notice {
+                    text:
+                        "Created avlt.toml next to avlt.exe (portable mode: output goes to _OUTPUT)"
+                            .to_string(),
+                    level: None,
+                });
+            }
+            Ok(SaveOutcome::Updated) => {}
+            Err(e) => self.post(Notice {
+                text: format!("Settings not saved: {e}"),
+                level: Some(Level::Bad),
+            }),
         }
     }
 
@@ -760,7 +835,11 @@ impl App {
     /// Goes where a palette entry points. What changes the system only opens its screen
     /// or dialog here.
     pub(crate) fn go_to(&mut self, target: Target, fx: &mut Vec<Effect>) {
+        if target != Target::Settings {
+            self.settings.close();
+        }
         match target {
+            Target::Settings => self.open_settings(),
             Target::Tab(tab) => self.set_tab(tab),
             Target::Tool(tool) => {
                 self.set_tab(Tab::Tools);
@@ -911,8 +990,16 @@ impl App {
         if m.kind == MouseEventKind::Down(MouseButton::Left) {
             let at = Position::new(m.column, m.row);
             if let Some(&(_, tab)) = self.tab_areas.iter().find(|(r, _)| r.contains(at)) {
+                self.settings.close();
                 return self.set_tab(tab);
             }
+        }
+        if self.settings.is_open() {
+            let mut cfg = self.config.clone();
+            if self.settings.on_mouse(m, &mut cfg) == SettingsOutcome::Changed {
+                self.settings_changed(cfg);
+            }
+            return;
         }
         // The active screen.
         match self.tab {
@@ -1020,10 +1107,28 @@ impl App {
             Tab::Edid => self.edid.render(f, body, &self.feeds),
             Tab::Tools => self.tools.render(f, body),
         }
+        if self.settings.is_open() {
+            self.settings.render(f, body, &self.config);
+        }
         let keys = self.screen().screen_keys();
-        chrome::render_footer(f, footer, self.current_notice(), keys, self.help);
-        if self.help {
-            chrome::render_help(f, body, self.tab, self.screen().screen_keys(), self.marker);
+        let tabs = visibility::visible_tabs(&self.config).len();
+        let overlay: Option<&[(&str, &str)]> = if self.settings.is_open() {
+            Some(&chrome::SETTINGS_FOOTER)
+        } else if self.help {
+            Some(&chrome::HELP_FOOTER)
+        } else {
+            None
+        };
+        chrome::render_footer(f, footer, self.current_notice(), keys, tabs, overlay);
+        if self.help && !self.settings.is_open() {
+            chrome::render_help(
+                f,
+                body,
+                self.tab,
+                tabs,
+                self.screen().screen_keys(),
+                self.marker,
+            );
         }
         if let Some(dialog) = &mut self.confirm_quit {
             dialog.render(f, area);
@@ -2093,7 +2198,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
     #[test]
     fn footer_shows_screen_keys() {
         let mut a = app();
-        let s = draw(&mut a, 170, 48);
+        let s = draw(&mut a, 190, 48);
         let last = s.lines().last().unwrap();
         for (k, d) in a.screen().screen_keys() {
             assert!(
@@ -2526,7 +2631,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         assert!(last.contains(" 1-8 "), "{last}");
         assert!(last.contains(" q ") && last.contains("quit"), "{last}");
         assert!(last.contains("Ctrl+P commands"), "{last}");
-        let s = draw(&mut a, 170, 48);
+        let s = draw(&mut a, 190, 48);
         let last = s.lines().last().unwrap();
         for (k, d) in a.screen().screen_keys() {
             assert!(
@@ -2534,6 +2639,23 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
                 "{last}"
             );
         }
+    }
+
+    #[test]
+    fn tab_keys_count_the_visible_tabs() {
+        let mut cfg = TuiConfig::default();
+        cfg.tabs.audio = false;
+        cfg.tabs.edid = false;
+        let runner = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
+        let mut a = App::with_feeds(runner, cfg, false, Feeds::default());
+        let s = draw(&mut a, 170, 48);
+        let last = s.lines().last().unwrap();
+        assert!(last.contains(" 1-6 ") && !last.contains("1-8"), "{last}");
+        assert!(last.contains(" , ") && last.contains("settings"), "{last}");
+        a.handle(key('?'));
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("1-6") && !s.contains("1-8"));
+        assert!(s.contains("Settings"));
     }
 
     #[test]
@@ -2584,5 +2706,205 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         assert!(!a.scan_screen().0.pinging(), "leaving Scan stops it");
         a.handle(Event::Tick);
         assert!(!a.scan_screen().0.pinging(), "Home does not start it");
+    }
+
+    /// An app that saves settings under a fresh temporary directory.
+    fn settings_app() -> (App, tempfile::TempDir) {
+        let mut a = app();
+        let dir = tempfile::tempdir().unwrap();
+        a.set_config_dir(dir.path().to_path_buf());
+        (a, dir)
+    }
+
+    fn notice_text(a: &App) -> String {
+        a.current_notice()
+            .map(|n| n.text.clone())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn comma_opens_settings_not_in_text_fields() {
+        let mut a = app();
+        a.handle(key(','));
+        assert!(a.settings.is_open());
+        a.handle(code(KeyCode::Esc));
+        assert!(!a.settings.is_open());
+        // A focused text field types it.
+        a.handle(key('3'));
+        a.handle(key('/'));
+        assert!(a.text_focus());
+        a.handle(key(','));
+        assert!(!a.settings.is_open());
+    }
+
+    #[test]
+    fn settings_take_keys_like_the_help() {
+        let mut a = app();
+        a.handle(key(','));
+        // `q` does not quit and digits do not switch tabs while it is open.
+        assert!(a.handle(key('q')).is_empty());
+        a.handle(key('3'));
+        assert_eq!(a.tab(), Tab::Home);
+        assert!(a.settings.is_open());
+        let ctrl_c = Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!(a.handle(ctrl_c), vec![Effect::Quit]);
+    }
+
+    #[test]
+    fn toggle_tab_applies_live() {
+        let (mut a, _dir) = settings_app();
+        a.handle(key(','));
+        a.handle(code(KeyCode::Tab)); // Tabs
+        for _ in 0..4 {
+            a.handle(code(KeyCode::Down)); // Home, Network, Scan, System, Audio
+        }
+        assert!(draw(&mut a, 170, 48).contains(" Audio "));
+        a.handle(key(' '));
+        assert!(!a.config().tabs.audio);
+        let s = draw(&mut a, 170, 48);
+        assert!(!s.lines().next().unwrap().contains("Audio"), "{s}");
+        assert!(s.contains("[ ] Audio"));
+    }
+
+    #[test]
+    fn calc_group_row_toggles_all_calculators() {
+        let (mut a, _dir) = settings_app();
+        a.handle(key(','));
+        a.handle(code(KeyCode::Tab));
+        a.handle(code(KeyCode::Tab)); // Tools
+        assert!(draw(&mut a, 170, 48).contains("Calc (0/14)"));
+        a.handle(key(' '));
+        for k in avlt_core::config::ToolSet::KEYS {
+            let calc = !matches!(
+                *k,
+                "media" | "ndi" | "backup" | "search" | "weather" | "timer"
+            );
+            if calc {
+                assert_eq!(a.config().tools.get(k), Some(true), "{k}");
+            }
+        }
+        assert!(draw(&mut a, 170, 48).contains("Calc (14/14)"));
+    }
+
+    #[test]
+    fn appearance_cycles_graph_style() {
+        let (mut a, _dir) = settings_app();
+        a.handle(key(','));
+        for _ in 0..4 {
+            a.handle(code(KeyCode::Tab));
+        }
+        use avlt_core::config::GraphStyle;
+        let seen: Vec<_> = (0..3)
+            .map(|_| {
+                a.handle(key(' '));
+                a.config().graphs
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            vec![Some(GraphStyle::Braille), Some(GraphStyle::Block), None]
+        );
+    }
+
+    #[test]
+    fn settings_save_to_config_dir() {
+        let (mut a, dir) = settings_app();
+        a.handle(key(','));
+        assert!(draw(&mut a, 170, 48).contains("creates avlt.toml"));
+        a.handle(key(' ')); // Network panel off
+        let text = std::fs::read_to_string(dir.path().join("avlt.toml")).unwrap();
+        assert!(
+            text.contains("[tui.tabs]") && text.contains("network = false"),
+            "{text}"
+        );
+        assert_eq!(
+            notice_text(&a),
+            "Created avlt.toml next to avlt.exe (portable mode: output goes to _OUTPUT)"
+        );
+        // Later saves update the file and say nothing.
+        a.notice = None;
+        a.handle(code(KeyCode::Down));
+        a.handle(key(' '));
+        assert_eq!(notice_text(&a), "");
+        assert!(!draw(&mut a, 170, 48).contains("creates avlt.toml"));
+    }
+
+    #[test]
+    fn settings_not_saved_reports_the_error() {
+        let (mut a, dir) = settings_app();
+        a.set_config_dir(dir.path().join("missing").join("deeper"));
+        a.handle(key(','));
+        a.handle(key(' '));
+        assert!(!a.config().home.network, "applies for this session");
+        assert!(notice_text(&a).starts_with("Settings not saved: "));
+        assert_eq!(a.current_notice().unwrap().level, Some(Level::Bad));
+    }
+
+    #[test]
+    fn settings_do_not_save_when_config_broken() {
+        let (mut a, dir) = settings_app();
+        a.config_broken = true;
+        a.handle(key(','));
+        a.handle(key(' '));
+        assert!(!a.config().home.network, "applied live");
+        assert!(!dir.path().join("avlt.toml").exists());
+        assert_eq!(
+            notice_text(&a),
+            "avlt.toml has an error — fix it before changing settings"
+        );
+        assert_eq!(a.current_notice().unwrap().level, Some(Level::Bad));
+    }
+
+    #[test]
+    fn palette_has_settings() {
+        let mut a = app();
+        let entries = a.palette_entries();
+        a.palette.set_screen_entries(entries);
+        a.handle(ctrl_p());
+        typed(&mut a, "Settings");
+        a.handle(code(KeyCode::Enter));
+        assert!(a.settings.is_open());
+        // Always visible, even with most things hidden.
+        let mut cfg = TuiConfig::default();
+        cfg.tabs.tools = false;
+        assert!(crate::tui::visibility::target_visible(
+            &cfg,
+            &Target::Settings
+        ));
+        // Opening another target closes it.
+        a.go_to(Target::Tab(Tab::Audio), &mut Vec::new());
+        assert!(!a.settings.is_open());
+    }
+
+    #[test]
+    fn click_toggles_row_and_selects_section() {
+        let (mut a, _dir) = settings_app();
+        a.handle(key(','));
+        draw(&mut a, 170, 48);
+        let click = |x, y| {
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: x,
+                row: y,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        let (sec, _) = a.settings.section_at(1).unwrap();
+        a.handle(click(sec.x + 2, sec.y));
+        assert!(a.config().tabs.audio);
+        let (row, _) = a.settings.row_at(4).unwrap(); // Audio
+        a.handle(click(row.x + 4, row.y));
+        assert!(!a.config().tabs.audio);
+        assert!(a.settings.is_open());
+    }
+
+    #[test]
+    fn settings_render_snapshot() {
+        let mut a = app();
+        a.handle(key(','));
+        let s = draw(&mut a, 160, 48);
+        assert!(s.contains("SETTINGS") && s.contains("Home panels"), "{s}");
+        assert!(s.contains("[x] Network"), "{s}");
+        assert!(s.lines().last().unwrap().contains("close"));
     }
 }

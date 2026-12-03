@@ -10,7 +10,7 @@ use super::screens::tools::Tool;
 use super::screens::video::VideoPane;
 
 /// The `[tui.tabs]` key of a tab (`None` for Home, which is always shown).
-fn tab_key(tab: Tab) -> Option<&'static str> {
+pub fn tab_key(tab: Tab) -> Option<&'static str> {
     Some(match tab {
         Tab::Home => return None,
         Tab::Network => "network",
@@ -46,7 +46,12 @@ pub fn visible_home(cfg: &TuiConfig) -> Vec<HomePanel> {
 
 /// Whether `tool` is enabled (`[tui.tools]`).
 pub fn tool_visible(cfg: &TuiConfig, tool: Tool) -> bool {
-    let key = match tool {
+    cfg.tools.get(tool_key(tool)).unwrap_or(false)
+}
+
+/// The `[tui.tools]` key of a tool (the CLI name).
+pub fn tool_key(tool: Tool) -> &'static str {
+    match tool {
         Tool::Calc(k) => k.cli_name(),
         Tool::Media => "media",
         Tool::Ndi => "ndi",
@@ -54,8 +59,7 @@ pub fn tool_visible(cfg: &TuiConfig, tool: Tool) -> bool {
         Tool::Search => "search",
         Tool::Weather => "weather",
         Tool::Timer => "timer",
-    };
-    cfg.tools.get(key).unwrap_or(false)
+    }
 }
 
 /// The enabled tools, in list order.
@@ -71,10 +75,11 @@ pub fn ndi_on(cfg: &TuiConfig) -> bool {
     cfg.tools.ndi
 }
 
-/// The tab `App::go_to` switches to for `t`; `None` for targets that act in place (none
-/// yet: Settings, Task 7, is the first).
+/// The tab `App::go_to` switches to for `t`; `None` for targets that act in place
+/// (Settings).
 pub fn target_tab(t: &Target) -> Option<Tab> {
     Some(match t {
+        Target::Settings => return None,
         Target::Tab(tab) => *tab,
         Target::Tool(_) => Tab::Tools,
         Target::Net(_) => Tab::Network,

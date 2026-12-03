@@ -61,6 +61,19 @@ impl HomePanel {
         }
     }
 
+    /// The panel's name (Settings).
+    pub fn title(self) -> &'static str {
+        match self {
+            HomePanel::Network => "Network",
+            HomePanel::Latency => "Latency",
+            HomePanel::System => "System",
+            HomePanel::Audio => "Audio",
+            HomePanel::Video => "Video",
+            HomePanel::Traffic => "Traffic",
+            HomePanel::Edid => "EDID",
+        }
+    }
+
     /// The tab with the panel's detail.
     pub fn tab(self) -> Tab {
         match self {

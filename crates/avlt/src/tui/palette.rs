@@ -66,6 +66,8 @@ pub enum Action {
 /// Where an entry takes the user.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
+    /// The Settings screen (an overlay, not a tab).
+    Settings,
     Tab(Tab),
     /// A tool of tab 8 (a calculator, Media, a utility): Tools with it shown.
     Tool(Tool),
@@ -247,6 +249,12 @@ fn base_entries() -> Vec<Entry> {
             target: Target::Tab(tab),
         })
         .collect();
+    entries.push(Entry {
+        group: "app",
+        title: "Settings".to_string(),
+        detail: "Choose panels, tabs and tools (key ,)".to_string(),
+        target: Target::Settings,
+    });
     let cli = crate::cli::Cli::command();
     for group in cli.get_subcommands() {
         let Some((name, tab)) = cli_group(group.get_name()) else {

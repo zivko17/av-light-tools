@@ -47,6 +47,7 @@ pub fn run() -> Result<()> {
     let (tx, rx) = mpsc::channel();
     let runner = Runner::new(Arc::new(ChannelWake(tx.clone())), "avlt-tui-worker")?;
     let mut app = App::new(runner, config, admin, config_error.is_some());
+    app.set_config_dir(crate::cli::env::exe_dir());
     if let Some(e) = config_error {
         app.notify(format!("avlt.toml ignored: {e}"), Level::Bad);
     }
