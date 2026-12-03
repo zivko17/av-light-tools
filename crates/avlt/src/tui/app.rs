@@ -293,6 +293,7 @@ impl App {
             .set_visible(visibility::visible_tools(&self.config));
         let ndi = visibility::ndi_on(&self.config);
         self.feeds.set_ndi(ndi, &self.runner);
+        self.feeds.set_watch(&self.config, &self.runner);
         self.video.set_ndi(ndi);
         self.home
             .set_visible(visibility::visible_home(&self.config));
@@ -581,7 +582,8 @@ impl App {
     }
 
     /// Keys go, in order, to: `Ctrl+C`/`Ctrl+P` (always), the palette, the quit dialog,
-    /// the help, a focused text field of the screen, the global keys, the screen. While
+    /// the Settings overlay, a focused text field of the screen, the help, the global
+    /// keys, the screen. While
     /// only the size warning is visible, nothing but `Ctrl+C` acts: no key reaches a
     /// hidden overlay or screen.
     ///
@@ -1108,6 +1110,8 @@ impl App {
             Tab::Tools => self.tools.render(f, body),
         }
         if self.settings.is_open() {
+            self.settings
+                .set_gateway(self.feeds.gateway().map(|g| g.to_string()));
             self.settings.render(f, body, &self.config);
         }
         let keys = self.screen().screen_keys();
@@ -2735,6 +2739,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         assert!(a.text_focus());
         a.handle(key(','));
         assert!(!a.settings.is_open());
+        assert!(draw(&mut a, 170, 48).contains(','), "typed into the field");
     }
 
     #[test]
@@ -2812,11 +2817,8 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         a.handle(key(','));
         assert!(draw(&mut a, 170, 48).contains("creates avlt.toml"));
         a.handle(key(' ')); // Network panel off
-        let text = std::fs::read_to_string(dir.path().join("avlt.toml")).unwrap();
-        assert!(
-            text.contains("[tui.tabs]") && text.contains("network = false"),
-            "{text}"
-        );
+        let saved = avlt_core::config::Config::load(dir.path()).unwrap();
+        assert!(!saved.tui.home.network);
         assert_eq!(
             notice_text(&a),
             "Created avlt.toml next to avlt.exe (portable mode: output goes to _OUTPUT)"

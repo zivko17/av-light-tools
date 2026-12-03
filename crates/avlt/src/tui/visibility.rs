@@ -36,11 +36,16 @@ pub fn visible_tabs(cfg: &TuiConfig) -> Vec<Tab> {
         .collect()
 }
 
+/// Whether the Home panel `p` is shown (`[tui.home]`).
+pub fn panel_visible(cfg: &TuiConfig, p: HomePanel) -> bool {
+    cfg.home.get(p.key()).unwrap_or(true)
+}
+
 /// The Home panels shown (`[tui.home]`), in focus order.
 pub fn visible_home(cfg: &TuiConfig) -> Vec<HomePanel> {
     HomePanel::ALL
         .into_iter()
-        .filter(|p| cfg.home.get(p.key()).unwrap_or(true))
+        .filter(|&p| panel_visible(cfg, p))
         .collect()
 }
 

@@ -18,8 +18,9 @@ use super::tools::{Tool, ToolGroup};
 use super::{b, dim_line, s};
 use crate::tui::app::Tab;
 use crate::tui::theme::{BG, CYAN, DIM, FAINT, FG, SEL};
-use crate::tui::visibility::{tab_key, tool_key, tool_visible};
+use crate::tui::visibility::{panel_visible, tab_key, tab_visible, tool_key, tool_visible};
 use crate::tui::widgets::panel;
+use crate::tui::widgets::{InputOutcome, TextInput};
 
 /// The sections, in the order of the left column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +135,14 @@ const GRAPH_CHOICES: [(&str, Option<GraphStyle>); 3] = [
     ("Blocks", Some(GraphStyle::Block)),
 ];
 
+/// A latency target being typed: a new one (`at` is `None`) or a replacement of the
+/// `watch` entry `at`.
+#[derive(Debug, Default)]
+struct TargetEdit {
+    input: TextInput,
+    at: Option<usize>,
+}
+
 /// The Settings overlay state.
 #[derive(Debug, Default)]
 pub struct SettingsScreen {
@@ -145,6 +154,10 @@ pub struct SettingsScreen {
     scroll: usize,
     /// One line under the rows (where the settings go, or why they do not).
     note: Option<String>,
+    /// The gateway the pings use, as shown in the first Latency row (`None`: no gateway).
+    gateway: Option<String>,
+    /// The open target field (Latency section).
+    edit: Option<TargetEdit>,
     section_areas: Vec<(Rect, usize)>,
     row_areas: Vec<(Rect, usize)>,
 }
@@ -162,9 +175,14 @@ impl SettingsScreen {
         self.open
     }
 
-    /// No section has a text field yet (Latency targets will).
+    /// The target field of Latency targets is open: it takes every key.
     pub fn text_focus(&self) -> bool {
-        false
+        self.edit.is_some()
+    }
+
+    /// The gateway shown in the first Latency row.
+    pub fn set_gateway(&mut self, gateway: Option<String>) {
+        self.gateway = gateway;
     }
 
     /// The line shown under the rows (`None` clears it).
@@ -177,7 +195,69 @@ impl SettingsScreen {
     }
 
     fn rows(&self, cfg: &TuiConfig) -> Vec<Row> {
-        rows(self.current(), cfg)
+        rows(self.current(), cfg, self.gateway.as_deref())
+    }
+
+    fn in_latency(&self) -> bool {
+        self.current() == Section::Latency
+    }
+
+    /// The `watch` entry the selected Latency row stands for.
+    fn selected_watch(&self, cfg: &TuiConfig) -> Option<usize> {
+        let rows = self.rows(cfg);
+        let i = self.sel[self.section];
+        (rows.get(i)?.item == Item::Watch).then(|| i - 1)
+    }
+
+    fn open_edit(&mut self, cfg: &TuiConfig, at: Option<usize>) {
+        let mut input = TextInput::default();
+        if let Some(h) = at.and_then(|i| cfg.watch_list().get(i).cloned()) {
+            input.set_value(&h);
+        }
+        self.edit = Some(TargetEdit { input, at });
+    }
+
+    fn delete_target(&mut self, cfg: &mut TuiConfig) -> SettingsOutcome {
+        let Some(i) = self.selected_watch(cfg) else {
+            return SettingsOutcome::None;
+        };
+        let mut list = cfg.watch_list();
+        list.remove(i);
+        cfg.watch = Some(list);
+        SettingsOutcome::Changed
+    }
+
+    /// A key for the open target field: Enter keeps a non-empty text, Esc drops it.
+    fn edit_key(&mut self, k: KeyEvent, cfg: &mut TuiConfig) -> SettingsOutcome {
+        let Some(edit) = &mut self.edit else {
+            return SettingsOutcome::None;
+        };
+        match edit.input.handle(k) {
+            InputOutcome::Cancel => {
+                self.edit = None;
+                SettingsOutcome::None
+            }
+            InputOutcome::Submit => {
+                let text = edit.input.value().trim().to_string();
+                let at = edit.at;
+                self.edit = None;
+                if text.is_empty() {
+                    return SettingsOutcome::None;
+                }
+                let mut list = cfg.watch_list();
+                match at.filter(|&i| i < list.len()) {
+                    Some(i) => list[i] = text,
+                    None => {
+                        list.push(text);
+                        // The gateway row is first.
+                        self.sel[self.section] = list.len();
+                    }
+                }
+                cfg.watch = Some(list);
+                SettingsOutcome::Changed
+            }
+            _ => SettingsOutcome::None,
+        }
     }
 
     fn move_row(&mut self, cfg: &TuiConfig, delta: isize) {
@@ -207,6 +287,9 @@ impl SettingsScreen {
     }
 
     pub fn handle(&mut self, k: KeyEvent, cfg: &mut TuiConfig) -> SettingsOutcome {
+        if self.edit.is_some() {
+            return self.edit_key(k, cfg);
+        }
         match k.code {
             KeyCode::Esc => {
                 self.open = false;
@@ -216,6 +299,15 @@ impl SettingsScreen {
             KeyCode::Down => self.move_row(cfg, 1),
             KeyCode::Tab | KeyCode::Right => self.move_section(1),
             KeyCode::BackTab | KeyCode::Left => self.move_section(-1),
+            KeyCode::Char('a') if self.in_latency() => self.open_edit(cfg, None),
+            KeyCode::Enter if self.in_latency() => {
+                if let Some(i) = self.selected_watch(cfg) {
+                    self.open_edit(cfg, Some(i));
+                }
+            }
+            KeyCode::Char('d') | KeyCode::Delete if self.in_latency() => {
+                return self.delete_target(cfg);
+            }
             KeyCode::Char(' ') | KeyCode::Enter => return self.activate(cfg),
             _ => {}
         }
@@ -223,6 +315,9 @@ impl SettingsScreen {
     }
 
     pub fn on_mouse(&mut self, m: MouseEvent, cfg: &mut TuiConfig) -> SettingsOutcome {
+        if self.edit.is_some() {
+            return SettingsOutcome::None;
+        }
         let at = Position::new(m.column, m.row);
         match m.kind {
             MouseEventKind::Down(MouseButton::Left) => {
@@ -262,7 +357,11 @@ impl SettingsScreen {
         let block = panel(
             "SETTINGS",
             CYAN,
-            Some("Space toggle · Tab section · ↑↓ move · Esc close · saved to avlt.toml"),
+            Some(if self.in_latency() {
+                "a add · Enter edit · d delete · Tab section · ↑↓ move · Esc close"
+            } else {
+                "Space toggle · Tab section · ↑↓ move · Esc close · saved to avlt.toml"
+            }),
         )
         .style(Style::new().bg(BG).fg(FG));
         let inner = block.inner(area).inner(Margin::new(1, 0));
@@ -330,7 +429,18 @@ impl SettingsScreen {
             f.render_widget(Paragraph::new(row_line(row, cfg, i == sel)), r);
             self.row_areas.push((r, i));
         }
-        if let Some(note) = &self.note {
+        if let Some(edit) = &self.edit {
+            let label = if edit.at.is_some() {
+                "Edit target: "
+            } else {
+                "Add target: "
+            };
+            let w = u16::try_from(label.chars().count()).unwrap_or(0);
+            let [lab, field] =
+                Layout::horizontal([Constraint::Length(w), Constraint::Fill(1)]).areas(foot);
+            f.render_widget(Paragraph::new(s(label, CYAN)), lab);
+            edit.input.render(f, field, true);
+        } else if let Some(note) = &self.note {
             f.render_widget(Paragraph::new(dim_line(note.clone())), foot);
         }
     }
@@ -364,7 +474,7 @@ fn row_line(row: &Row, cfg: &TuiConfig, selected: bool) -> Line<'static> {
             });
         }
     } else {
-        let color = if fixed || matches!(row.item, Item::Gateway | Item::Watch) {
+        let color = if fixed || row.item == Item::Gateway {
             DIM
         } else {
             FG
@@ -379,17 +489,11 @@ fn row_line(row: &Row, cfg: &TuiConfig, selected: bool) -> Line<'static> {
     }
 }
 
-fn rows(section: Section, cfg: &TuiConfig) -> Vec<Row> {
+fn rows(section: Section, cfg: &TuiConfig, gateway: Option<&str>) -> Vec<Row> {
     match section {
         Section::HomePanels => HomePanel::ALL
             .iter()
-            .map(|&p| {
-                Row::toggle(
-                    Item::Panel(p),
-                    p.title(),
-                    cfg.home.get(p.key()).unwrap_or(true),
-                )
-            })
+            .map(|&p| Row::toggle(Item::Panel(p), p.title(), panel_visible(cfg, p)))
             .collect(),
         Section::Tabs => Tab::ALL
             .iter()
@@ -400,12 +504,15 @@ fn rows(section: Section, cfg: &TuiConfig) -> Vec<Row> {
                     check: Some(Check::Fixed),
                     indent: false,
                 },
-                Some(k) => Row::toggle(Item::Tab(t), t.title(), cfg.tabs.get(k).unwrap_or(true)),
+                Some(_) => Row::toggle(Item::Tab(t), t.title(), tab_visible(cfg, t)),
             })
             .collect(),
         Section::Tools => tool_rows(cfg),
         Section::Latency => {
-            let mut v = vec![Row::plain(Item::Gateway, "Gateway (always first)")];
+            let mut v = vec![Row::plain(
+                Item::Gateway,
+                format!("Gateway ({})", gateway.unwrap_or("none")),
+            )];
             v.extend(
                 cfg.watch_list()
                     .into_iter()
@@ -420,6 +527,15 @@ fn rows(section: Section, cfg: &TuiConfig) -> Vec<Row> {
     }
 }
 
+/// The tools of `group`, in list order.
+fn group_members(group: ToolGroup) -> Vec<Tool> {
+    Tool::ALL
+        .iter()
+        .copied()
+        .filter(|t| t.group() == group)
+        .collect()
+}
+
 fn tool_rows(cfg: &TuiConfig) -> Vec<Row> {
     let mut v = Vec::new();
     for group in [
@@ -428,11 +544,7 @@ fn tool_rows(cfg: &TuiConfig) -> Vec<Row> {
         ToolGroup::Ndi,
         ToolGroup::Utilities,
     ] {
-        let members: Vec<Tool> = Tool::ALL
-            .iter()
-            .copied()
-            .filter(|t| t.group() == group)
-            .collect();
+        let members = group_members(group);
         let on = members.iter().filter(|&&t| tool_visible(cfg, t)).count();
         let check = if on == members.len() {
             Check::On
@@ -470,12 +582,12 @@ fn tool_rows(cfg: &TuiConfig) -> Vec<Row> {
 fn apply(item: Item, cfg: &mut TuiConfig) -> bool {
     match item {
         Item::Panel(p) => {
-            let on = cfg.home.get(p.key()).unwrap_or(true);
+            let on = panel_visible(cfg, p);
             cfg.home.set(p.key(), !on)
         }
         Item::Tab(t) => match tab_key(t) {
             Some(k) => {
-                let on = cfg.tabs.get(k).unwrap_or(true);
+                let on = tab_visible(cfg, t);
                 cfg.tabs.set(k, !on)
             }
             None => false,
@@ -485,11 +597,7 @@ fn apply(item: Item, cfg: &mut TuiConfig) -> bool {
             cfg.tools.set(tool_key(t), !on)
         }
         Item::Group(g) => {
-            let members: Vec<Tool> = Tool::ALL
-                .iter()
-                .copied()
-                .filter(|t| t.group() == g)
-                .collect();
+            let members = group_members(g);
             // All on turns the group off; anything else turns it all on.
             let all_on = members.iter().all(|&t| tool_visible(cfg, t));
             for t in members {
@@ -523,10 +631,10 @@ mod tests {
     #[test]
     fn rows_follow_the_config() {
         let cfg = TuiConfig::default();
-        let tabs = rows(Section::Tabs, &cfg);
+        let tabs = rows(Section::Tabs, &cfg, None);
         assert_eq!(tabs[0].label(), "[x] Home (always shown)");
         assert_eq!(tabs.len(), 8);
-        let tools = rows(Section::Tools, &cfg);
+        let tools = rows(Section::Tools, &cfg, None);
         assert_eq!(tools[0].label(), "[ ] Calc (0/14)");
         assert!(
             tools
@@ -558,11 +666,20 @@ mod tests {
     fn partial_group_turns_fully_on_then_off() {
         let mut cfg = TuiConfig::default();
         cfg.tools.set("subnet", true);
-        assert_eq!(rows(Section::Tools, &cfg)[0].label(), "[-] Calc (1/14)");
+        assert_eq!(
+            rows(Section::Tools, &cfg, None)[0].label(),
+            "[-] Calc (1/14)"
+        );
         assert!(apply(Item::Group(ToolGroup::Calc), &mut cfg));
-        assert_eq!(rows(Section::Tools, &cfg)[0].label(), "[x] Calc (14/14)");
+        assert_eq!(
+            rows(Section::Tools, &cfg, None)[0].label(),
+            "[x] Calc (14/14)"
+        );
         assert!(apply(Item::Group(ToolGroup::Calc), &mut cfg));
-        assert_eq!(rows(Section::Tools, &cfg)[0].label(), "[ ] Calc (0/14)");
+        assert_eq!(
+            rows(Section::Tools, &cfg, None)[0].label(),
+            "[ ] Calc (0/14)"
+        );
     }
 
     #[test]
@@ -571,9 +688,101 @@ mod tests {
             watch: Some(vec!["10.0.0.1".into(), "host".into()]),
             ..TuiConfig::default()
         };
-        let r = rows(Section::Latency, &cfg);
+        let r = rows(Section::Latency, &cfg, Some("10.0.0.254"));
         assert_eq!(r.len(), 3);
+        assert_eq!(r[0].text, "Gateway (10.0.0.254)");
+        assert_eq!(rows(Section::Latency, &cfg, None)[0].text, "Gateway (none)");
         assert_eq!(r[1].text, "10.0.0.1");
+    }
+
+    fn latency_screen() -> SettingsScreen {
+        let mut sc = SettingsScreen::default();
+        sc.open();
+        sc.section = 3;
+        sc
+    }
+
+    fn type_text(sc: &mut SettingsScreen, cfg: &mut TuiConfig, text: &str) {
+        for c in text.chars() {
+            sc.handle(key(KeyCode::Char(c)), cfg);
+        }
+    }
+
+    #[test]
+    fn add_edit_delete_targets() {
+        let mut sc = latency_screen();
+        let mut cfg = TuiConfig::default();
+        // Add.
+        assert_eq!(
+            sc.handle(key(KeyCode::Char('a')), &mut cfg),
+            SettingsOutcome::None
+        );
+        assert!(sc.text_focus());
+        type_text(&mut sc, &mut cfg, " 10.0.0.5 ");
+        assert_eq!(
+            sc.handle(key(KeyCode::Enter), &mut cfg),
+            SettingsOutcome::Changed
+        );
+        assert!(!sc.text_focus());
+        assert_eq!(cfg.watch, Some(vec!["1.1.1.1".into(), "10.0.0.5".into()]));
+        // The new row is selected; Enter edits it.
+        assert_eq!(sc.sel[3], 2);
+        sc.handle(key(KeyCode::Enter), &mut cfg);
+        assert!(sc.text_focus());
+        for _ in 0..8 {
+            sc.handle(key(KeyCode::Backspace), &mut cfg);
+        }
+        type_text(&mut sc, &mut cfg, "nas");
+        assert_eq!(
+            sc.handle(key(KeyCode::Enter), &mut cfg),
+            SettingsOutcome::Changed
+        );
+        assert_eq!(cfg.watch, Some(vec!["1.1.1.1".into(), "nas".into()]));
+        // Esc and an empty text change nothing.
+        sc.handle(key(KeyCode::Char('a')), &mut cfg);
+        type_text(&mut sc, &mut cfg, "zzz");
+        assert_eq!(
+            sc.handle(key(KeyCode::Esc), &mut cfg),
+            SettingsOutcome::None
+        );
+        assert!(sc.is_open() && !sc.text_focus());
+        sc.handle(key(KeyCode::Char('a')), &mut cfg);
+        assert_eq!(
+            sc.handle(key(KeyCode::Enter), &mut cfg),
+            SettingsOutcome::None
+        );
+        assert_eq!(cfg.watch, Some(vec!["1.1.1.1".into(), "nas".into()]));
+        // Delete both; the gateway row cannot go.
+        sc.sel[3] = 0;
+        assert_eq!(
+            sc.handle(key(KeyCode::Char('d')), &mut cfg),
+            SettingsOutcome::None
+        );
+        sc.sel[3] = 2;
+        assert_eq!(
+            sc.handle(key(KeyCode::Char('d')), &mut cfg),
+            SettingsOutcome::Changed
+        );
+        sc.sel[3] = 1;
+        assert_eq!(
+            sc.handle(key(KeyCode::Char('d')), &mut cfg),
+            SettingsOutcome::Changed
+        );
+        assert_eq!(cfg.watch, Some(vec![]));
+    }
+
+    #[test]
+    fn typing_digits_in_target_input_stays_in_settings() {
+        let mut sc = latency_screen();
+        let mut cfg = TuiConfig::default();
+        sc.handle(key(KeyCode::Char('a')), &mut cfg);
+        type_text(&mut sc, &mut cfg, "192.168.1.20,q");
+        assert!(sc.is_open() && sc.current() == Section::Latency);
+        assert_eq!(sc.edit.as_ref().unwrap().input.value(), "192.168.1.20,q");
+        assert_eq!(cfg, TuiConfig::default());
+        let s = draw_with(100, 14, |f| sc.render(f, f.area(), &cfg));
+        assert!(s.contains("Add target: 192.168.1.20,q"), "{s}");
+        assert!(s.contains("a add · Enter edit · d delete"), "{s}");
     }
 
     #[test]

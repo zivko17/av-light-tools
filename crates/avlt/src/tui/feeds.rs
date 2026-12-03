@@ -443,20 +443,48 @@ impl Feeds {
         }
     }
 
-    /// After an adapter read: pings to the targets (restarted when they changed, e.g. a
-    /// new gateway) and traffic on the adapter (restarted when its name changed).
-    fn start_net(&mut self, runner: &Runner) {
-        let adapter = self.adapter.ready();
-        let gateway = net_gateway(&self.adapter, self.last_gateway);
-        self.last_gateway = gateway;
+    /// The gateway the pings use (the last one known).
+    pub fn gateway(&self) -> Option<Ipv4Addr> {
+        self.last_gateway
+    }
+
+    /// Follows `[tui] watch` after a settings change: the pings restart only if the
+    /// target list changed (hosts that stay keep their history). Before the first adapter
+    /// read nothing runs yet and [`Feeds::start_net`] will use the new list.
+    pub fn set_watch(&mut self, cfg: &TuiConfig, runner: &Runner) {
+        self.cfg.watch = cfg.watch.clone();
+        if self.running && self.jobs.pings.is_some() {
+            self.retarget_pings(runner, self.last_gateway);
+        }
+    }
+
+    /// Pings `watch_targets` for `gateway`: a changed list restarts the job (tracks of
+    /// hosts still in it keep their history), an unchanged one only starts a missing job.
+    fn retarget_pings(&mut self, runner: &Runner, gateway: Option<Ipv4Addr>) {
         let targets = watch_targets(&self.cfg, gateway);
         let same = self.pings.iter().map(|t| &t.host).eq(targets.iter());
         if !same || self.jobs.pings.is_none() {
             if !same {
-                self.pings = targets.iter().cloned().map(PingTrack::new).collect();
+                let mut old = std::mem::take(&mut self.pings);
+                self.pings = targets
+                    .iter()
+                    .map(|h| match old.iter().position(|t| &t.host == h) {
+                        Some(i) => old.swap_remove(i),
+                        None => PingTrack::new(h.clone()),
+                    })
+                    .collect();
             }
             self.jobs.pings = Some(start_pings(runner, targets));
         }
+    }
+
+    /// After an adapter read: pings to the targets (restarted when they changed, e.g. a
+    /// new gateway) and traffic on the adapter (restarted when its name changed).
+    fn start_net(&mut self, runner: &Runner) {
+        let gateway = net_gateway(&self.adapter, self.last_gateway);
+        self.last_gateway = gateway;
+        self.retarget_pings(runner, gateway);
+        let adapter = self.adapter.ready();
         let Some(adapter) = adapter.cloned() else {
             return;
         };
@@ -855,6 +883,48 @@ mod tests {
             t0 + 3 * s
         );
         assert_eq!(next_due(t0, s, t0 + s), t0 + 2 * s);
+    }
+
+    #[test]
+    fn set_watch_keeps_unchanged_histories() {
+        let runner = Runner::new(Arc::new(NoWake), "t").unwrap();
+        let gw = Ipv4Addr::new(10, 0, 0, 1);
+        let mut feeds = Feeds {
+            running: true,
+            last_gateway: Some(gw),
+            cfg: TuiConfig {
+                watch: Some(vec!["a".into()]),
+                ..TuiConfig::default()
+            },
+            ..Feeds::default()
+        };
+        feeds.pings = vec![
+            PingTrack::new("10.0.0.1".into()),
+            PingTrack::new("a".into()),
+        ];
+        for t in &mut feeds.pings {
+            t.record(Some(5.0));
+            t.record(Some(6.0));
+        }
+        feeds.jobs.pings = Some(start_pings(&runner, Vec::new()));
+        let more = TuiConfig {
+            watch: Some(vec!["a".into(), "b".into()]),
+            ..TuiConfig::default()
+        };
+        feeds.set_watch(&more, &runner);
+        let hosts: Vec<_> = feeds.pings.iter().map(|t| t.host.as_str()).collect();
+        assert_eq!(hosts, ["10.0.0.1", "a", "b"]);
+        let lens: Vec<_> = feeds.pings.iter().map(|t| t.hist.values().len()).collect();
+        assert_eq!(lens, [2, 2, 0]);
+        // Removing a target drops only its track; the same list restarts nothing.
+        let fewer = TuiConfig {
+            watch: Some(vec!["b".into()]),
+            ..TuiConfig::default()
+        };
+        feeds.set_watch(&fewer, &runner);
+        let hosts: Vec<_> = feeds.pings.iter().map(|t| t.host.as_str()).collect();
+        assert_eq!(hosts, ["10.0.0.1", "b"]);
+        assert_eq!(feeds.pings[0].hist.values().len(), 2);
     }
 
     #[test]
