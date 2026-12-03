@@ -1,0 +1,34 @@
+=== EDID - CORRUPT.BIN ===
+--- Identity ---
+  Manufacturer:      DEL  (Dell)
+  Model name:        DELL TEST
+  Product code:      0xA0B1  (41137)
+  Serial number:     12345678
+  Serial (text):     ABC123
+  Manufactured:      week 10 / 2020
+  EDID version:      1.4
+  Blocks:            1  (base + 0 extension)
+
+--- Display parameters ---
+  Input:             Digital, DisplayPort, 8 bpc
+  Screen size:       53 x 30 cm   (24")
+  Gamma:             2.2
+  Colour formats:    RGB 4:4:4 + YCrCb 4:4:4
+  Features:          preferred timing is native
+
+--- Preferred timing (base block) ---
+    1920x1080p @ 60 Hz      pixel clock 148.5 MHz
+    H:  1920 active  280 blank   front   88  sync   44  (+)
+    V:  1080 active   45 blank   front    4  sync    5  (+)
+    Image size: 527 x 296 mm
+
+--- Range limits ---
+    V: 56-76 Hz    H: 30-83 kHz    Max pixel clock: 170 MHz
+
+--- Established / standard timings ---
+    640x480@60, 800x600@60, 1024x768@60
+    1920x1080@60 (16:9)
+
+--- Integrity ---
+  Header:            OK
+  Base checksum:     BAD

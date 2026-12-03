@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn command_line_quotes_only_when_needed() {
-        assert_eq!(command_line(&["gui"]), "gui");
+        assert_eq!(command_line(&["tui"]), "tui");
         assert_eq!(command_line(&["a b", "c"]), "\"a b\" c");
         assert_eq!(command_line(&["say \"hi\""]), "\"say \\\"hi\\\"\"");
         assert_eq!(command_line(&[""]), "\"\"");

@@ -205,6 +205,12 @@ mod imp {
             Ok(Telemetry {
                 time: chrono::Local::now().format("%H:%M:%S").to_string(),
                 cpu_pct: f64::from(self.sys.global_cpu_usage()).clamp(0.0, 100.0),
+                cpu_per_core: self
+                    .sys
+                    .cpus()
+                    .iter()
+                    .map(|c| f64::from(c.usage()).clamp(0.0, 100.0))
+                    .collect(),
                 ram_used_bytes: ram_used,
                 ram_total_bytes: ram_total,
                 ram_pct: percent(ram_used, ram_total),

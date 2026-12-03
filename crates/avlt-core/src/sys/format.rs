@@ -1,4 +1,4 @@
-//! Thresholds, bars and small conversions shared by the CLI and GUI presentation of the
+//! Thresholds, bars and small conversions shared by the CLI and TUI presentation of the
 //! system tools. The thresholds are the colours of the original scripts.
 
 use std::collections::BTreeMap;

@@ -1,4 +1,4 @@
-//! Results of the network tools. Serializable for `--json`; presented by the CLI and GUI.
+//! Results of the network tools. Serializable for `--json`; presented by the CLI and TUI.
 
 use std::net::{IpAddr, Ipv4Addr};
 

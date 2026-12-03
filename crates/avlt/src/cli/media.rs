@@ -4,7 +4,7 @@
 //!
 //! Outputs go to `--out`, else the Music known folder (`<Music>\AVLT`, or `_OUTPUT` when
 //! portable). An existing file is never overwritten: the name gets `_1`, `_2`, ...
-//! The interactive `audiotools` menu is not ported; the GUI covers it.
+//! The interactive `audiotools` menu is not ported; the terminal UI covers it (Tools tab).
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -243,12 +243,12 @@ fn run_batch(files: &InputArgs, out: &Out, op: &MediaOp) -> Result<()> {
 }
 
 /// `1.5 MB` (MiB, one decimal) as `Get-Item ... / 1MB` showed it.
-fn format_size(bytes: u64) -> String {
+pub(crate) fn format_size(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
 /// `hh:mm:ss.ff` like `[timespan]::FromSeconds(...)` (centiseconds are truncated).
-fn format_duration(seconds: f64) -> String {
+pub(crate) fn format_duration(seconds: f64) -> String {
     let cs = (seconds.max(0.0) * 100.0 + 1e-6) as u64;
     format!(
         "{:02}:{:02}:{:02}.{:02}",
