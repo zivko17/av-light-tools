@@ -34,10 +34,10 @@ pub const UNSUPPORTED: &str = "Not supported on this system";
 /// How often audio, audio services, displays and NDI are read again.
 pub const PERIODIC: Duration = Duration::from_secs(5);
 
-/// Samples kept by the traffic graphs (two minutes).
-pub const TRAFFIC_HISTORY: usize = 120;
-/// Replies kept by each ping sparkline.
-pub const PING_HISTORY: usize = 60;
+/// Samples kept by the traffic graphs (five minutes, one per second).
+pub const TRAFFIC_HISTORY: usize = 300;
+/// Pings kept by each ping graph (five minutes, one per second).
+pub const PING_HISTORY: usize = 300;
 /// CPU samples kept by the CPU graph.
 pub const CPU_HISTORY: usize = 150;
 
@@ -100,7 +100,7 @@ pub struct PingTrack {
     pub ip: Option<Ipv4Addr>,
     /// The last round's reply; `None` for a timeout (or before the first round).
     pub last_ms: Option<f64>,
-    /// Replies only: a timeout adds nothing (see `lost`).
+    /// Every ping, oldest first: a reply is its latency in ms, a timeout is `NaN`.
     pub hist: History,
     pub lost: u64,
     pub sent: u64,
@@ -118,8 +118,8 @@ impl PingTrack {
         }
     }
 
-    /// Counts one ping: a reply sets `last_ms` and feeds the sparkline; a timeout clears
-    /// `last_ms` and counts as lost.
+    /// Counts one ping: a reply sets `last_ms` and feeds the history; a timeout clears
+    /// `last_ms`, counts as lost and pushes `NaN` (a gap in graphs).
     pub fn record(&mut self, reply_ms: Option<f64>) {
         self.sent += 1;
         match reply_ms {
@@ -130,6 +130,7 @@ impl PingTrack {
             None => {
                 self.last_ms = None;
                 self.lost += 1;
+                self.hist.push(f64::NAN);
             }
         }
     }
@@ -682,7 +683,18 @@ mod tests {
         assert_eq!(t.lost, 2);
         assert_eq!(t.last_ms, None);
         assert_eq!(t.ip, Some(Ipv4Addr::new(1, 1, 1, 1)));
-        assert_eq!(t.hist.last(), Some(12.0));
+        assert_eq!(t.hist.values().len(), 3);
+        assert!(t.hist.last().unwrap().is_nan());
+    }
+
+    #[test]
+    fn ping_timeout_pushes_nan() {
+        let mut t = PingTrack::new("h".into());
+        t.record(Some(5.0));
+        t.record(None);
+        assert!(t.hist.values().last().unwrap().is_nan());
+        assert_eq!(t.lost, 1);
+        assert_eq!(t.hist.max(), 5.0);
     }
 
     // Linux has none of these; Windows reads the real machine.
@@ -724,9 +736,9 @@ mod tests {
         apply(&mut f, Ok(speed(10.0, 2.0)));
         apply(&mut f, Err("unplugged".to_string()));
         assert!(f.traffic.is_none(), "an error clears the rate");
-        assert_eq!(f.rx_hist.points(), [(119.0, 10.0)], "and keeps the graph");
+        assert_eq!(f.rx_hist.points(), [(299.0, 10.0)], "and keeps the graph");
         apply(&mut f, Ok(speed(30.0, 4.0)));
-        assert_eq!(f.rx_hist.points(), [(118.0, 10.0), (119.0, 30.0)]);
+        assert_eq!(f.rx_hist.points(), [(298.0, 10.0), (299.0, 30.0)]);
         assert_eq!(f.tx_hist.last(), Some(4.0));
         assert_eq!(f.traffic.map(|s| s.down_bps), Some(30.0));
     }
