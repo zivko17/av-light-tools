@@ -156,9 +156,9 @@ impl HomeScreen {
         for &(r, p) in &self.areas {
             let focus = p == self.focus;
             match p {
-                HomePanel::Network => panels::network(f, r, feeds, focus),
+                HomePanel::Network => panels::network(f, r, feeds, focus, marker),
                 HomePanel::Traffic => panels::traffic(f, r, feeds, focus, marker),
-                HomePanel::Latency => panels::latency(f, r, feeds, focus),
+                HomePanel::Latency => panels::latency(f, r, feeds, focus, marker),
                 HomePanel::System => panels::system(f, r, feeds, focus),
                 HomePanel::Audio => panels::audio(f, r, feeds, focus),
                 HomePanel::Video => panels::video(f, r, feeds, focus),

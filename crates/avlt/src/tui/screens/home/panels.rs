@@ -2,22 +2,20 @@
 //! `Failed` feed as its message in [`DIM`] and a `Loading` one as `…`.
 
 use avlt_core::edid::check::Severity;
-use avlt_core::net::format::format_link_speed;
+use avlt_core::net::format::{format_link_speed, latency_level};
 use avlt_core::sys::format::{disk_level, load_level};
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Margin, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Margin, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{
-    Axis, Block, Chart, Dataset, GraphType, LegendPosition, Paragraph, Sparkline,
-};
+use ratatui::widgets::{Block, Paragraph};
 
 use crate::tui::feeds::{EdidSummary, Feeds, PingTrack, Slot};
 use crate::tui::screens::network::edit::wrap;
 use crate::tui::screens::{b, dim_line, focused, kv, latency_span, rate_text, s, slot_line};
 use crate::tui::theme::{AMBER, BG, BLUE, CYAN, DIM, FAINT, FG, GREEN, MAGENTA, RED, level_color};
-use crate::tui::widgets::{bar, panel};
+use crate::tui::widgets::{LineGraph, Series, SeriesColor, bar, latency_top, nice_ceil, panel};
 
 /// Label width of the Network panel.
 const NET_LABEL: usize = 11;
@@ -40,14 +38,6 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
-/// The ping track that targets `ip`, if any.
-fn track_of(feeds: &Feeds, ip: std::net::Ipv4Addr) -> Option<&PingTrack> {
-    feeds
-        .pings
-        .iter()
-        .find(|t| t.ip == Some(ip) || t.host == ip.to_string())
-}
-
 /// A ping's latest value: `…` before the first round, a red `—` on timeout.
 fn ping_value(t: &PingTrack) -> (String, Color) {
     if t.sent == 0 {
@@ -57,10 +47,47 @@ fn ping_value(t: &PingTrack) -> (String, Color) {
     }
 }
 
-/// In the narrow layout the RX/TX sparklines stand in for the Traffic panel.
-pub fn network(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
-    let hint = "2 detail";
-    let inner = frame(f, area, panel("NETWORK", CYAN, Some(hint)), focus);
+/// A rate as whole numbers: `kb/s` below 1 Mb/s, else `Mb/s` (`43 Mb/s`).
+pub fn rate_short(bps: f64) -> String {
+    if bps >= 1e6 {
+        format!("{:.0} Mb/s", bps / 1e6)
+    } else {
+        format!("{:.0} kb/s", bps / 1e3)
+    }
+}
+
+/// An axis label: like [`rate_short`], with one decimal where a half step is not whole
+/// (`2.5 Mb/s`).
+fn axis_label(bps: f64) -> String {
+    if bps >= 1e6 && (bps / 1e6).fract() != 0.0 {
+        format!("{:.1} Mb/s", bps / 1e6)
+    } else {
+        rate_short(bps)
+    }
+}
+
+/// The text column of the Network panel.
+const NET_TEXT_W: u16 = 34;
+/// The text column of a Latency target.
+const LAT_TEXT_W: u16 = 32;
+/// Narrower than this a graph is left out.
+const MIN_GRAPH_W: u16 = 16;
+
+/// `label` right-aligned on the first row of `area`, over whatever is drawn there.
+fn corner_label(f: &mut Frame, area: Rect, label: String) {
+    let w = u16::try_from(label.chars().count() + 1).unwrap_or(u16::MAX);
+    if area.width <= w || area.height == 0 {
+        return;
+    }
+    let at = Rect::new(area.right() - w, area.y, w, 1);
+    f.render_widget(
+        Paragraph::new(s(format!(" {label}"), DIM)).alignment(Alignment::Right),
+        at,
+    );
+}
+
+pub fn network(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, marker: Marker) {
+    let inner = frame(f, area, panel("NETWORK", CYAN, Some("2 detail")), focus);
     let Some(a) = feeds.adapter.ready() else {
         let line = slot_line(&feeds.adapter).unwrap_or_default();
         return f.render_widget(Paragraph::new(line), inner);
@@ -70,15 +97,32 @@ pub fn network(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
     } else {
         ("Disconnected", RED)
     };
-    let mut lines = vec![
-        kv(
-            "Adapter",
-            NET_LABEL,
-            vec![
-                b(a.name.clone(), FG),
-                s(format!("  {}", a.description), DIM),
-            ],
-        ),
+    let name: String = a
+        .name
+        .chars()
+        .take(usize::from(NET_TEXT_W) - NET_LABEL)
+        .collect();
+    let ipv4 = match a.primary_ipv4() {
+        Some(c) => vec![
+            b(c.address.to_string(), CYAN),
+            s(format!(" /{}", c.prefix), FG),
+            s(if a.dhcp { " DHCP" } else { " static" }, DIM),
+        ],
+        None => vec![s("—", DIM)],
+    };
+    let rx_peak = feeds.rx_hist.max();
+    let tx_peak = feeds.tx_hist.max();
+    let rate = |v: Option<f64>| v.map_or_else(|| "—".to_string(), rate_text);
+    let now = |d: Option<f64>| format!("{:<10}", rate(d));
+    let rate_line = |label: &'static str, c: Color, d: Option<f64>, peak: f64| {
+        Line::from(vec![
+            b(label, c),
+            b(format!(" {}", now(d)), FG),
+            s(format!(" peak {}", rate_short(peak)), DIM),
+        ])
+    };
+    let lines = vec![
+        kv("Adapter", NET_LABEL, vec![b(name, FG)]),
         kv(
             "Status",
             NET_LABEL,
@@ -87,115 +131,58 @@ pub fn network(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
                 s(status, sc),
                 s(
                     a.link_speed_bps
-                        .map(|b| format!("  {}", format_link_speed(b)))
+                        .map(|b| format!(" {}", format_link_speed(b)))
                         .unwrap_or_default(),
                     DIM,
                 ),
             ],
         ),
+        kv("IPv4", NET_LABEL, ipv4),
+        Line::default(),
+        rate_line(
+            "▼ RX",
+            GREEN,
+            feeds.traffic.as_ref().map(|t| t.down_bps),
+            rx_peak,
+        ),
+        rate_line(
+            "▲ TX",
+            MAGENTA,
+            feeds.traffic.as_ref().map(|t| t.up_bps),
+            tx_peak,
+        ),
     ];
-    let ipv4 = match a.primary_ipv4() {
-        Some(c) => vec![
-            b(c.address.to_string(), CYAN),
-            s(format!(" /{}", c.prefix), FG),
-            s(if a.dhcp { "   DHCP" } else { "   static" }, DIM),
-        ],
-        None => vec![s("—", DIM)],
-    };
-    lines.push(kv("IPv4", NET_LABEL, ipv4));
-    let gateway = match a.gateways.first() {
-        Some(&gw) => {
-            let mut v = vec![s(gw.to_string(), FG)];
-            if let Some(t) = track_of(feeds, gw) {
-                let (ms, c) = ping_value(t);
-                v.push(s(format!("   {ms}"), c));
-            }
-            v
-        }
-        None => vec![s("—", DIM)],
-    };
-    lines.push(kv("Gateway", NET_LABEL, gateway));
-    let dns: Vec<String> = a.dns.iter().map(ToString::to_string).collect();
-    let dns = if dns.is_empty() {
-        "—".to_string()
-    } else {
-        dns.join(" · ")
-    };
-    lines.push(kv("DNS", NET_LABEL, vec![s(dns, FG)]));
-    lines.push(kv(
-        "MAC",
-        NET_LABEL,
-        vec![s(a.mac.clone().unwrap_or_else(|| "—".into()), FG)],
-    ));
-    let public = match &feeds.public_ip {
-        Slot::Ready(Some(ip)) => s(ip.clone(), FG),
-        Slot::Ready(None) => s("none (offline)", DIM),
-        Slot::Loading => s("…", DIM),
-        Slot::Failed(e) => s(e.clone(), DIM),
-    };
-    lines.push(kv("Public IP", NET_LABEL, vec![public]));
-
-    // RX and TX sparklines: two rows each below a blank line when they fit, else one
-    // row each, dropping DNS, MAC, the public IP and the gateway (also in Latency) when
-    // even that does not fit.
-    let room = usize::from(inner.height);
-    for drop in ["DNS", "MAC", "Public IP", "Gateway"] {
-        if lines.len() + 2 <= room {
-            break;
-        }
-        lines.retain(|l| {
-            !l.spans
-                .first()
-                .is_some_and(|s| s.content.trim_end() == drop)
-        });
-    }
-    let text_h = u16::try_from(lines.len()).unwrap_or(u16::MAX);
-    let spark_h = if inner.height >= text_h + 5 {
-        2
-    } else if inner.height >= text_h + 2 {
-        1
-    } else {
-        return f.render_widget(Paragraph::new(lines), inner);
-    };
-    let [txt, _, rx, tx] = Layout::vertical([
-        Constraint::Length(text_h),
+    let [txt, graph] = Layout::horizontal([
+        Constraint::Length(NET_TEXT_W.min(inner.width)),
         Constraint::Fill(1),
-        Constraint::Length(spark_h),
-        Constraint::Length(spark_h),
     ])
     .areas(inner);
     f.render_widget(Paragraph::new(lines), txt);
-    let rate = |v: Option<f64>| v.map_or_else(|| "—".to_string(), rate_text);
-    for (r, label, value, hist, c) in [
-        (
-            rx,
-            "▼ RX",
-            rate(feeds.traffic.as_ref().map(|t| t.down_bps)),
-            &feeds.rx_hist,
-            GREEN,
-        ),
-        (
-            tx,
-            "▲ TX",
-            rate(feeds.traffic.as_ref().map(|t| t.up_bps)),
-            &feeds.tx_hist,
-            MAGENTA,
-        ),
-    ] {
-        let [l, g] = Layout::horizontal([Constraint::Length(16), Constraint::Fill(1)]).areas(r);
-        let text = if spark_h == 2 {
-            vec![Line::from(b(label, c)), Line::from(s(value, FG))]
-        } else {
-            vec![Line::from(vec![b(label, c), s(format!(" {value}"), FG)])]
-        };
-        f.render_widget(Paragraph::new(text), l);
-        // The newest samples, right-aligned.
-        let (data, at) = hist.spark(g);
-        f.render_widget(
-            Sparkline::default().data(&data).style(Style::new().fg(c)),
-            at,
-        );
+    if graph.width < MIN_GRAPH_W {
+        return;
     }
+    let graph = graph.inner(Margin::new(1, 0));
+    let top = nice_ceil(rx_peak.max(tx_peak)).max(1e4);
+    let (rx, tx) = (feeds.rx_hist.values(), feeds.tx_hist.values());
+    f.render_widget(
+        LineGraph {
+            series: vec![
+                Series {
+                    values: &rx,
+                    color: SeriesColor::Fixed(GREEN),
+                },
+                Series {
+                    values: &tx,
+                    color: SeriesColor::Fixed(MAGENTA),
+                },
+            ],
+            top,
+            marker,
+            grid: true,
+        },
+        graph,
+    );
+    corner_label(f, graph, rate_short(top));
 }
 
 pub fn traffic(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, marker: Marker) {
@@ -204,79 +191,98 @@ pub fn traffic(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, marker: Ma
         Some(n) => format!("TRAFFIC · {n}"),
         None => "TRAFFIC".to_string(),
     };
-    let block = focused(panel(&title, CYAN, Some("last 2 min")), focus);
+    let inner = frame(f, area, panel(&title, CYAN, Some("last 5 min")), focus);
     if feeds.rx_hist.last().is_none() {
-        let inner = block.inner(area).inner(Margin::new(1, 0));
-        f.render_widget(block, area);
         let line = slot_line(&feeds.adapter).unwrap_or_else(|| dim_line("…"));
         return f.render_widget(Paragraph::new(line), inner);
     }
-    let mbps = |p: Vec<(f64, f64)>| -> Vec<(f64, f64)> {
-        p.into_iter().map(|(x, y)| (x, y / 1e6)).collect()
+    let [legend, body] =
+        Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
+    let [gutter, graph] =
+        Layout::horizontal([Constraint::Length(9), Constraint::Fill(1)]).areas(body);
+    let rate = |v: Option<f64>| v.map_or_else(|| "—".to_string(), rate_text);
+    let down = feeds.traffic.as_ref().map(|t| t.down_bps);
+    let up = feeds.traffic.as_ref().map(|t| t.up_bps);
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            b("▼ RX ", GREEN),
+            s(rate(down), FG),
+            s("   ", FG),
+            b("▲ TX ", MAGENTA),
+            s(rate(up), FG),
+        ]))
+        .alignment(Alignment::Right),
+        legend,
+    );
+    let top = nice_ceil(feeds.rx_hist.max().max(feeds.tx_hist.max())).max(1e4);
+    let (rx, tx) = (feeds.rx_hist.values(), feeds.tx_hist.values());
+    f.render_widget(
+        LineGraph {
+            series: vec![
+                Series {
+                    values: &rx,
+                    color: SeriesColor::Fixed(GREEN),
+                },
+                Series {
+                    values: &tx,
+                    color: SeriesColor::Fixed(MAGENTA),
+                },
+            ],
+            top,
+            marker,
+            grid: true,
+        },
+        graph,
+    );
+    if body.height == 0 {
+        return;
+    }
+    let mut label = |y: u16, text: String| {
+        f.render_widget(
+            Paragraph::new(s(text, DIM)),
+            Rect::new(gutter.x, gutter.y + y, gutter.width, 1),
+        );
     };
-    let rx = mbps(feeds.rx_hist.points());
-    let tx = mbps(feeds.tx_hist.points());
-    let top = (feeds.rx_hist.max().max(feeds.tx_hist.max()) / 1e6 * 1.2)
-        .max(1.0)
-        .ceil();
-    let chart = Chart::new(vec![
-        Dataset::default()
-            .name("RX")
-            .marker(marker)
-            .graph_type(GraphType::Line)
-            .style(Style::new().fg(GREEN))
-            .data(&rx),
-        Dataset::default()
-            .name("TX")
-            .marker(marker)
-            .graph_type(GraphType::Line)
-            .style(Style::new().fg(MAGENTA))
-            .data(&tx),
-    ])
-    .block(block)
-    .x_axis(
-        Axis::default()
-            .bounds([0.0, (crate::tui::feeds::TRAFFIC_HISTORY - 1) as f64])
-            .style(Style::new().fg(FAINT)),
-    )
-    .y_axis(
-        Axis::default()
-            .bounds([0.0, top])
-            .style(Style::new().fg(FAINT))
-            .labels(vec![
-                s("0", DIM),
-                s(format!("{:.0}", top / 2.0), DIM),
-                s(format!("{top:.0} Mb/s"), DIM),
-            ]),
-    )
-    .legend_position(Some(LegendPosition::TopRight));
-    f.render_widget(chart, area);
+    label(0, axis_label(top));
+    if body.height > 2 {
+        label(body.height / 2, axis_label(top / 2.0));
+    }
+    label(body.height - 1, "0".to_string());
 }
 
-pub fn latency(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
+/// `0.8`, `11`: one decimal below 10 ms.
+fn ms_short(ms: f64) -> String {
+    if ms < 10.0 {
+        format!("{ms:.1}")
+    } else {
+        format!("{ms:.0}")
+    }
+}
+
+pub fn latency(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, marker: Marker) {
     let inner = frame(
         f,
         area,
-        panel("LATENCY", CYAN, Some("continuous ping")),
+        panel("LATENCY", CYAN, Some("last 5 min · continuous ping")),
         focus,
     );
     if feeds.pings.is_empty() {
-        let line = slot_line(&feeds.adapter).unwrap_or_else(|| dim_line("…"));
+        let line = slot_line(&feeds.adapter)
+            .unwrap_or_else(|| dim_line("No targets — press , to add one"));
         return f.render_widget(Paragraph::new(line), inner);
     }
     let gateway = feeds
         .adapter
         .ready()
         .and_then(|a| a.gateways.first().copied());
-    // Two rows per target (the address below the name) when they fit, else one.
+    // Up to four lines per target and a spacer; fewer when the panel is short.
     let n = u16::try_from(feeds.pings.len()).unwrap_or(u16::MAX);
-    let row_h = if inner.height >= n.saturating_mul(2) {
-        2
-    } else {
-        1
-    };
+    let row_h = (inner.height / n.max(1)).clamp(1, 5);
     let rows = Layout::vertical(vec![Constraint::Length(row_h); feeds.pings.len()]).split(inner);
     for (t, r) in feeds.pings.iter().zip(rows.iter()) {
+        if r.height == 0 {
+            continue;
+        }
         let (ms, c) = ping_value(t);
         let dot = if t.sent == 0 { DIM } else { c };
         let name = if gateway.is_some_and(|g| t.ip == Some(g) || t.host == g.to_string()) {
@@ -286,23 +292,83 @@ pub fn latency(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
         };
         let ip =
             t.ip.map_or_else(|| "unresolved".to_string(), |ip| ip.to_string());
-        let [l, g] = Layout::horizontal([Constraint::Length(22), Constraint::Fill(1)]).areas(*r);
+        let stats = t.hist.stats();
+        let loss = stats.map_or(0.0, |st| st.loss_pct);
+        let loss_c = if loss > 0.0 { RED } else { DIM };
+        let loss_spans = vec![s("loss ", DIM), s(format!("{loss:.1} %"), loss_c)];
+        let stat_spans = match stats {
+            Some(st) => vec![
+                s("min ", DIM),
+                s(ms_short(st.min), FG),
+                s("  avg ", DIM),
+                s(ms_short(st.avg), FG),
+                s("  max ", DIM),
+                s(ms_short(st.max), level_color(latency_level(st.max))),
+            ],
+            None => vec![s("min —  avg —  max —", DIM)],
+        };
+        let mut head = vec![s("● ", dot), b(name, FG), s(format!("  {ms}"), c)];
+        let mut addr = vec![s(format!("  {ip}"), DIM)];
+        let text = match row_h {
+            1 => vec![Line::from(std::mem::take(&mut head))],
+            2 => {
+                let mut l2 = vec![s("  ", DIM)];
+                l2.extend(stat_spans);
+                vec![Line::from(std::mem::take(&mut head)), Line::from(l2)]
+            }
+            3 => {
+                addr.push(s("  ", DIM));
+                addr.extend(loss_spans);
+                let mut l3 = vec![s("  ", DIM)];
+                l3.extend(stat_spans);
+                vec![
+                    Line::from(std::mem::take(&mut head)),
+                    Line::from(addr),
+                    Line::from(l3),
+                ]
+            }
+            _ => {
+                let mut l3 = vec![s("  ", DIM)];
+                l3.extend(stat_spans);
+                let mut l4 = vec![s("  ", DIM)];
+                l4.extend(loss_spans);
+                vec![
+                    Line::from(std::mem::take(&mut head)),
+                    Line::from(addr),
+                    Line::from(l3),
+                    Line::from(l4),
+                ]
+            }
+        };
+        let [l, g] = Layout::horizontal([
+            Constraint::Length(LAT_TEXT_W.min(r.width)),
+            Constraint::Fill(1),
+        ])
+        .areas(*r);
+        f.render_widget(Paragraph::new(text), l);
+        if g.width < MIN_GRAPH_W {
+            continue;
+        }
+        let g = g.inner(Margin::new(1, 0));
+        let g = Rect {
+            height: if row_h >= 4 { g.height - 1 } else { g.height },
+            ..g
+        };
+        let top = stats.map_or(2.0, |st| latency_top(&st));
+        let values = t.hist.values();
         f.render_widget(
-            Paragraph::new(vec![
-                Line::from(vec![s("● ", dot), b(name, FG), s(format!("  {ms}"), c)]),
-                Line::from(s(format!("  {ip}"), DIM)),
-            ]),
-            l,
+            LineGraph {
+                series: vec![Series {
+                    values: &values,
+                    color: SeriesColor::ByLatency,
+                }],
+                top,
+                marker,
+                grid: false,
+            },
+            g,
         );
-        let (data, at) = t.hist.spark(g);
-        let max = t.hist.max().ceil().max(5.0) as u64;
-        f.render_widget(
-            Sparkline::default()
-                .data(&data)
-                .max(max)
-                .style(Style::new().fg(dot)),
-            at,
-        );
+        corner_label(f, g, format!("{top:.0} ms"));
     }
 }
 

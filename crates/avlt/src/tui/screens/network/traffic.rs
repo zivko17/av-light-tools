@@ -134,7 +134,7 @@ pub fn render(
     marker: Marker,
 ) {
     let title = name.map_or_else(|| "TRAFFIC".to_string(), |n| format!("TRAFFIC · {n}"));
-    let blk = panel(&title, CYAN, Some("last 2 min"));
+    let blk = panel(&title, CYAN, Some("last 5 min"));
     let inner = blk.inner(area).inner(Margin::new(1, 0));
     f.render_widget(blk, area);
     let (Some(rx), Some(tx)) = (src.rx, src.tx) else {

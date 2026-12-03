@@ -283,3 +283,85 @@ fn home_edid_wraps() {
     // Each line stays inside the panel.
     assert!(s.lines().all(|l| l.chars().count() == 60), "{s}");
 }
+
+fn history(values: &[f64]) -> crate::tui::widgets::History {
+    let mut h = crate::tui::widgets::History::new(300);
+    for &v in values {
+        h.push(v);
+    }
+    h
+}
+
+fn graph_feeds() -> Feeds {
+    let mut feeds = sample::feeds();
+    let wave: Vec<f64> = (0..120).map(|i| f64::from(i % 7) * 1e6).collect();
+    let mut rx = wave.clone();
+    rx[60] = 43e6;
+    feeds.rx_hist = history(&rx);
+    feeds.tx_hist = history(&wave);
+    feeds
+}
+
+#[test]
+fn network_panel_shows_now_peak_and_scale() {
+    let feeds = graph_feeds();
+    let s = crate::tui::test_util::draw_with(100, 14, |f| {
+        panels::network(f, f.area(), &feeds, false, Marker::Braille)
+    });
+    assert!(s.contains("peak 43 Mb/s"), "{s}");
+    assert!(s.contains("50 Mb/s"), "{s}");
+    assert!(s.contains("▼ RX"), "{s}");
+}
+
+#[test]
+fn rate_short_is_whole_numbers() {
+    assert_eq!(panels::rate_short(43e6), "43 Mb/s");
+    assert_eq!(panels::rate_short(50e6), "50 Mb/s");
+    assert_eq!(panels::rate_short(551e3), "551 kb/s");
+}
+
+#[test]
+fn latency_panel_shows_stats() {
+    let feeds = graph_feeds();
+    let s = crate::tui::test_util::draw_with(100, 14, |f| {
+        panels::latency(f, f.area(), &feeds, false, Marker::Braille)
+    });
+    for want in ["min", "avg", "max", "loss 0.0 %", "last 5 min"] {
+        assert!(s.contains(want), "missing {want}\n{s}");
+    }
+}
+
+#[test]
+fn latency_panel_shows_loss_column() {
+    let mut feeds = graph_feeds();
+    feeds.pings[0].record(None);
+    let s = crate::tui::test_util::draw_with(100, 14, |f| {
+        panels::latency(f, f.area(), &feeds, false, Marker::Braille)
+    });
+    assert!(s.contains('╎'), "{s}");
+    assert!(
+        !s.contains("loss 0.0 %") || s.matches("loss 0.0 %").count() < 4,
+        "{s}"
+    );
+}
+
+#[test]
+fn latency_panel_without_targets() {
+    let mut feeds = graph_feeds();
+    feeds.pings.clear();
+    let s = crate::tui::test_util::draw_with(100, 14, |f| {
+        panels::latency(f, f.area(), &feeds, false, Marker::Braille)
+    });
+    assert!(s.contains("No targets — press , to add one"), "{s}");
+}
+
+#[test]
+fn traffic_panel_axis_labels() {
+    let feeds = graph_feeds();
+    let s = crate::tui::test_util::draw_with(100, 12, |f| {
+        panels::traffic(f, f.area(), &feeds, false, Marker::Braille)
+    });
+    for want in ["50 Mb/s", "25 Mb/s", " 0 ", "last 5 min", "▼ RX", "▲ TX"] {
+        assert!(s.contains(want), "missing {want:?}\n{s}");
+    }
+}
