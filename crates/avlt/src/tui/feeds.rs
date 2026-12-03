@@ -24,6 +24,7 @@ use avlt_platform::ndi::{self, NdiServices};
 use avlt_platform::net::{self as pnet, TrafficMeter};
 use avlt_platform::sys::{self as psys, TelemetrySampler, TopSampler};
 
+use super::visibility::ndi_on;
 use super::widgets::History;
 use crate::jobs::{Job, LiveMsg, Msg, Runner, Sender};
 
@@ -266,6 +267,9 @@ pub struct Feeds {
     pub audio_services: Slot<Vec<ServiceStatus>>,
     pub displays: Slot<Vec<Display>>,
     pub ndi: Slot<NdiServices>,
+    /// `[tui.tools] ndi`: off, the NDI job is not started and `ndi` stays `Loading`; readers
+    /// check this before showing NDI.
+    pub ndi_on: bool,
     pub edid: Slot<Vec<EdidSummary>>,
     cfg: TuiConfig,
     jobs: Jobs,
@@ -298,6 +302,7 @@ impl Default for Feeds {
             audio_services: Slot::Loading,
             displays: Slot::Loading,
             ndi: Slot::Loading,
+            ndi_on: false,
             edid: Slot::Loading,
             cfg: TuiConfig::default(),
             jobs: Jobs::default(),
@@ -315,6 +320,7 @@ impl Feeds {
     pub fn start(runner: &Runner, cfg: &TuiConfig) -> Feeds {
         let mut f = Feeds {
             cfg: cfg.clone(),
+            ndi_on: ndi_on(cfg),
             ..Feeds::default()
         };
         f.refresh_all(runner);
@@ -414,7 +420,26 @@ impl Feeds {
         once(&mut j.audio, runner, psys::audio_devices);
         once(&mut j.audio_services, runner, psys::audio_services);
         once(&mut j.displays, runner, psys::displays);
-        once(&mut j.ndi, runner, ndi::services);
+        if self.ndi_on {
+            once(&mut self.jobs.ndi, runner, ndi::services);
+        }
+    }
+
+    /// Turns the NDI feed on (read at once when the feeds run) or off (its job is
+    /// cancelled and nothing is read until it is on again).
+    pub fn set_ndi(&mut self, on: bool, runner: &Runner) {
+        if self.ndi_on == on {
+            return;
+        }
+        self.ndi_on = on;
+        if on {
+            if self.running {
+                once(&mut self.jobs.ndi, runner, ndi::services);
+            }
+        } else {
+            self.jobs.ndi = None;
+            self.ndi = Slot::Loading;
+        }
     }
 
     /// After an adapter read: pings to the targets (restarted when they changed, e.g. a

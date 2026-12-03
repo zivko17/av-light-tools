@@ -30,7 +30,12 @@ fn ch(c: char) -> KeyEvent {
 
 /// An app whose feeds read nothing.
 fn app() -> App {
-    App::with_feeds(runner(), TuiConfig::default(), false, Feeds::default())
+    App::with_feeds(
+        runner(),
+        crate::tui::test_util::all_on(),
+        false,
+        Feeds::default(),
+    )
 }
 
 fn press(scr: &mut ToolsScreen, keys: &[KeyEvent]) -> Vec<Effect> {

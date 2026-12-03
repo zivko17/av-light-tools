@@ -330,6 +330,7 @@ pub fn feeds() -> Feeds {
         ),
         display(3, "NovaStar MCTRL4K", false, mode(3840, 2160, 50), None),
     ]);
+    f.ndi_on = true;
     f.ndi = Slot::Ready(NdiServices {
         services: vec![NdiService {
             display_name: "NDI Access Manager".into(),
@@ -501,6 +502,7 @@ pub fn failed_feeds(msg: &str) -> Feeds {
     f.audio = Slot::Failed(m());
     f.audio_services = Slot::Failed(m());
     f.displays = Slot::Failed(m());
+    f.ndi_on = true;
     f.ndi = Slot::Failed(m());
     f.edid = Slot::Failed(m());
     f

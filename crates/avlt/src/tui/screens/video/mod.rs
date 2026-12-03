@@ -52,7 +52,9 @@ impl VideoPane {
 
 /// The Video tab's state.
 pub struct VideoScreen {
-    /// The NDI block has the focus (else the displays table).
+    /// The NDI block is shown (`[tui.tools] ndi`); off, the displays fill the tab.
+    ndi_on: bool,
+    /// The NDI block has the focus (else the displays table); never while it is off.
     ndi_focus: bool,
     displays: displays::DisplaysPane,
     ndi: ndi::NdiPane,
@@ -66,6 +68,7 @@ pub struct VideoScreen {
 impl Default for VideoScreen {
     fn default() -> Self {
         VideoScreen {
+            ndi_on: true,
             ndi_focus: false,
             displays: displays::DisplaysPane::default(),
             ndi: ndi::NdiPane::default(),
@@ -78,6 +81,7 @@ impl Default for VideoScreen {
 }
 
 const DISPLAY_KEYS: &[(&str, &str)] = &[("m", "display mode"), ("Tab", "focus"), ("↑↓", "move")];
+const DISPLAY_ONLY_KEYS: &[(&str, &str)] = &[("m", "display mode"), ("↑↓", "move")];
 const CHECK_KEYS: &[(&str, &str)] = &[
     ("Enter", "run check"),
     ("←→", "NDI pane"),
@@ -96,22 +100,23 @@ const MODE_KEYS: &[(&str, &str)] = &[("↑↓", "move"), ("Enter", "next"), ("Es
 const DIALOG_KEYS: &[(&str, &str)] = &[("←→", "button"), ("Enter", "choose"), ("Esc", "cancel")];
 
 impl Screen for VideoScreen {
-    /// The display mode, the NDI check and one entry per NDI app.
+    /// The display mode and, with NDI on, the NDI check and one entry per NDI app.
     fn palette_entries(&self) -> Vec<Entry> {
-        let mut out = vec![
-            Entry {
-                group: "video",
-                title: "Display mode".into(),
-                detail: "Change a display's resolution and refresh; asks first (tab 6)".into(),
-                target: Target::Action(Action::DisplayMode),
-            },
-            Entry {
-                group: "ndi",
-                title: "NDI check".into(),
-                detail: "Diagnose the network for NDI (tab 6)".into(),
-                target: Target::Video(VideoPane::NdiCheck),
-            },
-        ];
+        let mut out = vec![Entry {
+            group: "video",
+            title: "Display mode".into(),
+            detail: "Change a display's resolution and refresh; asks first (tab 6)".into(),
+            target: Target::Action(Action::DisplayMode),
+        }];
+        if !self.ndi_on {
+            return out;
+        }
+        out.push(Entry {
+            group: "ndi",
+            title: "NDI check".into(),
+            detail: "Diagnose the network for NDI (tab 6)".into(),
+            target: Target::Video(VideoPane::NdiCheck),
+        });
         out.extend(avlt_platform::ndi::NdiApp::ALL.into_iter().map(|app| {
             let desc = app.description();
             let name = desc.split(" (").next().unwrap_or(desc);
@@ -133,6 +138,7 @@ impl Screen for VideoScreen {
             return MODE_KEYS;
         }
         match self.pane() {
+            VideoPane::Displays if !self.ndi_on => DISPLAY_ONLY_KEYS,
             VideoPane::Displays => DISPLAY_KEYS,
             VideoPane::NdiCheck => CHECK_KEYS,
             VideoPane::NdiLaunch => LAUNCH_KEYS,
@@ -152,6 +158,14 @@ impl Screen for VideoScreen {
 }
 
 impl VideoScreen {
+    /// Shows or hides the NDI block. Off, the displays take the tab and the focus.
+    pub fn set_ndi(&mut self, on: bool) {
+        self.ndi_on = on;
+        if !on {
+            self.ndi_focus = false;
+        }
+    }
+
     /// What has the focus: the displays, or the NDI sub-tab shown.
     pub fn pane(&self) -> VideoPane {
         if self.ndi_focus {
@@ -165,7 +179,7 @@ impl VideoScreen {
     /// dialog closes.
     pub fn open(&mut self, pane: VideoPane) {
         self.mode.leave();
-        self.ndi_focus = pane != VideoPane::Displays;
+        self.ndi_focus = self.ndi_on && pane != VideoPane::Displays;
         if self.ndi_focus {
             self.ndi.select(pane);
         }
@@ -174,7 +188,9 @@ impl VideoScreen {
     /// Palette "Launch …": NDI Launch with `app` selected (`Enter` starts it).
     pub fn open_launch(&mut self, app: avlt_platform::ndi::NdiApp) {
         self.open(VideoPane::NdiLaunch);
-        self.ndi.select_app(app);
+        if self.ndi_on {
+            self.ndi.select_app(app);
+        }
     }
 
     /// The display-mode box, on the selected display (System's `m`, `m` here).
@@ -190,7 +206,9 @@ impl VideoScreen {
     /// `r`: the positions and the Access Manager config are read again.
     pub fn refresh(&mut self) {
         self.monitors_due = true;
-        self.ndi.refresh();
+        if self.ndi_on {
+            self.ndi.refresh();
+        }
     }
 
     /// The positions (tests and the screen printer).
@@ -237,7 +255,9 @@ impl VideoScreen {
             self.monitors_due = false;
             self.monitors_task.start(run(runner, |_| psys::monitors()));
         }
-        self.ndi.ensure(runner);
+        if self.ndi_on {
+            self.ndi.ensure(runner);
+        }
     }
 
     /// Applies what the jobs posted; the notice of a mode change or a launch that just
@@ -260,7 +280,9 @@ impl VideoScreen {
             return self.mode.handle(key, feeds, cx);
         }
         match key.code {
-            KeyCode::Tab | KeyCode::BackTab => return self.ndi_focus = !self.ndi_focus,
+            KeyCode::Tab | KeyCode::BackTab if self.ndi_on => {
+                return self.ndi_focus = !self.ndi_focus;
+            }
             KeyCode::Char('m') => return self.open_mode(),
             _ => {}
         }
@@ -281,7 +303,7 @@ impl VideoScreen {
         let click = m.kind == MouseEventKind::Down(MouseButton::Left);
         let hit = if self.displays.on_mouse(m, feeds) {
             Some(false)
-        } else if self.ndi.on_mouse(m) {
+        } else if self.ndi_on && self.ndi.on_mouse(m) {
             Some(true)
         } else {
             None
@@ -293,6 +315,11 @@ impl VideoScreen {
 
     /// Draws the displays over the NDI block, and the mode box on top.
     pub fn render(&mut self, f: &mut Frame, area: Rect, feeds: &Feeds) {
+        if !self.ndi_on {
+            self.displays.render(f, area, feeds, &self.monitors, true);
+            self.mode.render(f, area, feeds);
+            return;
+        }
         let rows = feeds.displays.ready().map_or(1, Vec::len).clamp(1, 8);
         // The rows, the header and the border; NDI keeps at least 8 rows.
         let want = u16::try_from(rows).unwrap_or(8) + 3;

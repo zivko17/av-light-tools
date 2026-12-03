@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use avlt_core::Error;
-use avlt_core::config::TuiConfig;
 use avlt_core::sys::format::Level;
 use avlt_core::sys::model::Connector;
 use avlt_platform::ndi::NdiApp;
@@ -34,7 +33,7 @@ fn ch(c: char) -> KeyEvent {
 
 /// An app over `feeds` (they read nothing).
 fn app_with(feeds: Feeds) -> App {
-    App::with_feeds(runner(), TuiConfig::default(), false, feeds)
+    App::with_feeds(runner(), crate::tui::test_util::all_on(), false, feeds)
 }
 
 fn app_key(a: &mut App, k: KeyEvent) -> Vec<Effect> {

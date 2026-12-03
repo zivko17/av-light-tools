@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use avlt_core::config::TuiConfig;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::*;
@@ -13,7 +12,7 @@ use crate::tui::test_util::draw;
 
 fn app(feeds: Feeds) -> App {
     let runner = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
-    App::with_feeds(runner, TuiConfig::default(), false, feeds)
+    App::with_feeds(runner, crate::tui::test_util::all_on(), false, feeds)
 }
 
 fn code(code: KeyCode) -> Event {

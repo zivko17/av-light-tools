@@ -142,7 +142,9 @@ impl Tool {
 /// The Tools tab's state: the side list and a calculator per kind (each keeps its
 /// values while another one is shown).
 pub struct ToolsScreen {
-    /// Index into [`Tool::ALL`].
+    /// The tools the settings show, in [`Tool::ALL`] order.
+    visible: Vec<Tool>,
+    /// Index into `visible`.
     sel: usize,
     focus: ToolsFocus,
     calcs: Vec<CalcPane>,
@@ -160,6 +162,7 @@ pub struct ToolsScreen {
 impl Default for ToolsScreen {
     fn default() -> Self {
         ToolsScreen {
+            visible: Tool::ALL.to_vec(),
             sel: 0,
             focus: ToolsFocus::List,
             calcs: CalcKind::ALL.into_iter().map(CalcPane::new).collect(),
@@ -232,6 +235,7 @@ const MEDIA_QUEUE_KEYS: &[(&str, &str)] = &[
 
 impl Screen for ToolsScreen {
     /// Every tool but the NDI entry (the NDI apps have their own entries, from Video).
+    /// Settings-hidden tools are dropped by the app's palette filter.
     fn palette_entries(&self) -> Vec<Entry> {
         Tool::ALL
             .into_iter()
@@ -259,6 +263,9 @@ impl Screen for ToolsScreen {
     }
 
     fn screen_keys(&self) -> &'static [(&'static str, &'static str)] {
+        if self.visible.is_empty() {
+            return &[];
+        }
         match (self.focus, self.tool()) {
             (ToolsFocus::Form, Tool::Calc(_)) => FORM_KEYS,
             (_, Tool::Calc(_)) => LIST_KEYS,
@@ -285,6 +292,7 @@ impl Screen for ToolsScreen {
     /// The form takes every key while it has the focus.
     fn text_focus(&self) -> bool {
         self.focus == ToolsFocus::Form
+            && !self.visible.is_empty()
             && match self.tool() {
                 Tool::Media => self.media.form().text_focus(),
                 t if t.is_util() => self.utils.text_focus(t),
@@ -299,9 +307,24 @@ impl Screen for ToolsScreen {
 }
 
 impl ToolsScreen {
-    /// The tool selected in the list.
+    /// The tool selected in the list (with none shown, the first of [`Tool::ALL`]).
     pub fn tool(&self) -> Tool {
-        Tool::ALL.get(self.sel).copied().unwrap_or(Tool::ALL[0])
+        self.visible.get(self.sel).copied().unwrap_or(Tool::ALL[0])
+    }
+
+    /// Shows only `tools` (the settings' subset of [`Tool::ALL`], in order). The selected
+    /// tool stays when it is still shown; else the first shown is selected.
+    pub fn set_visible(&mut self, tools: Vec<Tool>) {
+        let current = self.visible.get(self.sel).copied();
+        self.visible = tools;
+        match current.and_then(|c| self.visible.iter().position(|&t| t == c)) {
+            Some(i) => self.sel = i,
+            None => {
+                self.sel = 0;
+                self.focus = ToolsFocus::List;
+            }
+        }
+        self.list_offset = 0;
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -368,7 +391,10 @@ impl ToolsScreen {
     /// Shows `tool` (the palette, other screens). Every tool but NDI opens with its
     /// form focused, ready to type; NDI with the list focused.
     pub fn open(&mut self, tool: Tool) {
-        self.sel = Tool::ALL.iter().position(|&t| t == tool).unwrap_or(0);
+        let Some(i) = self.visible.iter().position(|&t| t == tool) else {
+            return;
+        };
+        self.sel = i;
         self.focus = match tool {
             Tool::Ndi => ToolsFocus::List,
             _ => ToolsFocus::Form,
@@ -377,12 +403,15 @@ impl ToolsScreen {
 
     /// Moves the list's selection by `delta`, stopping at the ends.
     fn select_by(&mut self, delta: isize) {
-        let last = Tool::ALL.len() - 1;
+        let last = self.visible.len().saturating_sub(1);
         self.sel = self.sel.saturating_add_signed(delta).min(last);
     }
 
     /// A key; the tab to go to (the NDI entry leads to Video → NDI Launch).
     pub fn handle(&mut self, key: KeyEvent, cx: &mut Cx) -> Option<Tab> {
+        if self.visible.is_empty() {
+            return None;
+        }
         let tool = self.tool();
         if tool == Tool::Timer && self.utils.timer.control_key(key, cx) {
             return None;
@@ -418,7 +447,7 @@ impl ToolsScreen {
             KeyCode::Up => self.select_by(-1),
             KeyCode::Down => self.select_by(1),
             KeyCode::Home => self.sel = 0,
-            KeyCode::End => self.sel = Tool::ALL.len() - 1,
+            KeyCode::End => self.sel = self.visible.len() - 1,
             KeyCode::Enter | KeyCode::Right | KeyCode::Tab if is_calc => {
                 self.focus = ToolsFocus::Form;
             }
@@ -493,6 +522,9 @@ impl ToolsScreen {
     /// focuses it and the field. The wheel moves the list, or scrolls the result. A
     /// click on the NDI entry (its row or its panel) asks for Video, as `Enter`.
     pub fn on_mouse(&mut self, m: MouseEvent) -> Option<Tab> {
+        if self.visible.is_empty() {
+            return None;
+        }
         let at = Position::new(m.column, m.row);
         let click = m.kind == MouseEventKind::Down(MouseButton::Left);
         if self.list_area.contains(at) {
@@ -550,6 +582,9 @@ impl ToolsScreen {
             Layout::horizontal([Constraint::Length(list_w), Constraint::Fill(1)]).areas(area);
         self.render_list(f, list);
         self.body_area = body;
+        if self.visible.is_empty() {
+            return render_empty(f, body);
+        }
         let form_focus = self.focus == ToolsFocus::Form;
         let tool = self.tool();
         if tool == Tool::Media {
@@ -574,7 +609,7 @@ impl ToolsScreen {
         // One line per group title and per tool; `None` is a title.
         let mut lines: Vec<(Option<usize>, Line<'static>)> = Vec::new();
         let mut group = None;
-        for (i, t) in Tool::ALL.iter().enumerate() {
+        for (i, t) in self.visible.iter().enumerate() {
             if group != Some(t.group()) {
                 group = Some(t.group());
                 lines.push((
@@ -629,6 +664,17 @@ impl ToolsScreen {
             f.render_widget(Paragraph::new(line), at);
         }
     }
+}
+
+/// Every tool is switched off in the settings.
+fn render_empty(f: &mut Frame, area: Rect) {
+    let blk = panel("TOOLS", CYAN, None);
+    let inner = blk.inner(area).inner(Margin::new(1, 0));
+    f.render_widget(blk, area);
+    f.render_widget(
+        Paragraph::new(dim_line("No tools enabled — press , to choose")),
+        inner,
+    );
 }
 
 /// The NDI entry: the NDI tools are in the Video tab.

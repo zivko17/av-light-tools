@@ -224,6 +224,13 @@ impl App {
         scan_state.follow_adapter(&feeds.adapter);
         let mut palette = Palette::new();
         refresh_palette_base(&mut palette, &config);
+        let mut feeds = feeds;
+        // Defaults apply from the start: the tools shown, NDI as set.
+        feeds.ndi_on = visibility::ndi_on(&config);
+        let mut tools = ToolsScreen::default();
+        tools.set_visible(visibility::visible_tools(&config));
+        let mut video = VideoScreen::default();
+        video.set_ndi(feeds.ndi_on);
         App {
             runner,
             admin,
@@ -244,9 +251,9 @@ impl App {
             scan: ScanScreen::default(),
             system: SystemScreen::default(),
             audio: AudioScreen::default(),
-            video: VideoScreen::default(),
+            video,
             edid: EdidScreen::default(),
-            tools: ToolsScreen::default(),
+            tools,
             too_small: false,
             notice: None,
             tab_areas: Vec::new(),
@@ -274,6 +281,11 @@ impl App {
         let wt_session = std::env::var_os("WT_SESSION").is_some();
         self.marker = graph_marker(cfg.graphs, wt_session);
         self.config = cfg;
+        self.tools
+            .set_visible(visibility::visible_tools(&self.config));
+        let ndi = visibility::ndi_on(&self.config);
+        self.feeds.set_ndi(ndi, &self.runner);
+        self.video.set_ndi(ndi);
         refresh_palette_base(&mut self.palette, &self.config);
         if !visibility::tab_visible(&self.config, self.tab) {
             self.set_tab(Tab::Home);
@@ -1173,7 +1185,7 @@ mod tests {
 
     #[test]
     fn tools_tab_renders() {
-        let mut a = app();
+        let mut a = app_all_on();
         a.handle(key('8'));
         assert_eq!(a.tab(), Tab::Tools);
         let s = draw(&mut a, 170, 48);
@@ -2099,18 +2111,13 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         assert_eq!(Tab::Edid.title(), "EDID");
     }
 
-    /// Everything on: all tools and NDI.
-    fn all_on() -> TuiConfig {
-        let mut cfg = TuiConfig::default();
-        for k in avlt_core::config::ToolSet::KEYS {
-            cfg.tools.set(k, true);
-        }
-        cfg
+    fn all_on_cfg() -> TuiConfig {
+        crate::tui::test_util::all_on()
     }
 
     fn app_all_on() -> App {
         let mut a = app();
-        a.apply_config(all_on());
+        a.apply_config(all_on_cfg());
         a
     }
 
@@ -2200,6 +2207,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
                 .iter()
                 .any(|e| e.target == Target::Tool(Tool::Timer))
         );
+        let before = entries;
         let mut cfg = TuiConfig::default();
         cfg.tabs.network = false;
         a.apply_config(cfg);
@@ -2209,11 +2217,17 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
                 .iter()
                 .all(|e| visibility::target_tab(&e.target) != Some(Tab::Network))
         );
-        assert!(
-            entries
-                .iter()
-                .any(|e| e.title == "net flushdns" || e.target == Target::Action(Action::FlushDns))
-        );
+        // Flush DNS now targets the Network tab, so it goes with it.
+        assert!(!entries.iter().any(|e| e.title == "net flushdns"));
+        // Only the hidden tab's entries went: everything else is still offered.
+        let removed = before.len() - entries.len();
+        let network = before
+            .iter()
+            .filter(|e| visibility::target_tab(&e.target) == Some(Tab::Network))
+            .count();
+        assert!(network > 0);
+        assert_eq!(removed, network);
+        assert!(entries.iter().any(|e| e.target == Target::Tab(Tab::Video)));
         // Tab entries are numbered by position.
         let video = entries
             .iter()
@@ -2226,13 +2240,108 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
     fn target_tab_matches_go_to() {
         let mut a = app_all_on();
         for e in all_entries(&a) {
-            let Some(t) = visibility::target_tab(&e.target) else {
-                continue;
-            };
             a.set_tab(Tab::Home);
+            let t = visibility::target_tab(&e.target);
             a.go_to(e.target, &mut Vec::new());
-            assert_eq!(a.tab(), t, "{}", e.title);
+            // `None`: the target acts in place and stays on the tab it was run from.
+            assert_eq!(a.tab(), t.unwrap_or(Tab::Home), "{}", e.title);
         }
+    }
+
+    fn without_tools(mut cfg: TuiConfig) -> TuiConfig {
+        for k in avlt_core::config::ToolSet::KEYS {
+            cfg.tools.set(k, false);
+        }
+        cfg
+    }
+
+    #[test]
+    fn tools_default_list_has_no_calculators_or_ndi() {
+        let mut a = app();
+        a.handle(key('8'));
+        let s = draw(&mut a, 170, 48);
+        for gone in ["CALC", "IPv4 subnet", "NDI"] {
+            assert!(!s.contains(gone), "{gone}\n{s}");
+        }
+        for want in ["Media jobs", "Timer", "Backup", "Search", "Weather"] {
+            assert!(s.contains(want), "missing {want:?}\n{s}");
+        }
+    }
+
+    #[test]
+    fn all_tools_hidden_shows_hint() {
+        let mut a = app();
+        a.apply_config(without_tools(TuiConfig::default()));
+        a.handle(key('8'));
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("No tools enabled — press , to choose"), "{s}");
+        // Keys do nothing (and do not panic).
+        for k in [KeyCode::Down, KeyCode::End, KeyCode::Enter, KeyCode::Home] {
+            a.handle(code(k));
+        }
+        draw(&mut a, 170, 48);
+    }
+
+    #[test]
+    fn hiding_current_tool_selects_first_visible() {
+        let mut a = app();
+        a.go_to(Target::Tool(Tool::Timer), &mut Vec::new());
+        assert_eq!(a.tools.tool(), Tool::Timer);
+        let mut cfg = TuiConfig::default();
+        cfg.tools.timer = false;
+        a.apply_config(cfg);
+        assert_eq!(a.tools.tool(), Tool::Media);
+        // A tool that stays keeps the selection.
+        a.go_to(Target::Tool(Tool::Search), &mut Vec::new());
+        let mut cfg = TuiConfig::default();
+        cfg.tools.timer = false;
+        cfg.tools.media = false;
+        a.apply_config(cfg);
+        assert_eq!(a.tools.tool(), Tool::Search);
+    }
+
+    #[test]
+    fn ndi_off_hides_video_ndi_block_and_home_line() {
+        let feeds = crate::tui::screens::sample::feeds();
+        let runner = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
+        let mut a = App::with_feeds(runner, TuiConfig::default(), false, feeds);
+        a.set_tab(Tab::Video);
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("DISPLAYS"), "{s}");
+        assert!(!s.contains("Access Manager") && !s.contains("NDI"), "{s}");
+        a.handle(code(KeyCode::Tab));
+        assert_eq!(a.video.pane(), VideoPane::Displays);
+        a.go_to(Target::Video(VideoPane::NdiAccess), &mut Vec::new());
+        assert_eq!(a.video.pane(), VideoPane::Displays);
+        a.set_tab(Tab::Home);
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("VIDEO") && !s.contains("NDI"), "{s}");
+    }
+
+    #[test]
+    fn ndi_on_restores_it() {
+        let feeds = crate::tui::screens::sample::feeds();
+        let runner = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
+        let mut a = App::with_feeds(runner, TuiConfig::default(), false, feeds);
+        let mut cfg = TuiConfig::default();
+        cfg.tools.ndi = true;
+        a.apply_config(cfg);
+        a.set_tab(Tab::Video);
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("NDI"), "{s}");
+        a.set_tab(Tab::Home);
+        let s = draw(&mut a, 170, 48);
+        assert!(s.contains("NDI"), "{s}");
+    }
+
+    #[test]
+    fn ndi_feed_follows_the_switch() {
+        let mut a = app();
+        assert!(!a.feeds.ndi_on);
+        a.apply_config(all_on_cfg());
+        assert!(a.feeds.ndi_on);
+        a.apply_config(TuiConfig::default());
+        assert!(!a.feeds.ndi_on);
     }
 
     #[test]

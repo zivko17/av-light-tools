@@ -3,7 +3,18 @@
 use ratatui::backend::TestBackend;
 use ratatui::{Frame, Terminal};
 
+use avlt_core::config::{ToolSet, TuiConfig};
+
 use super::app::App;
+
+/// Settings with every tool (calculators and NDI included) switched on.
+pub fn all_on() -> TuiConfig {
+    let mut cfg = TuiConfig::default();
+    for k in ToolSet::KEYS {
+        cfg.tools.set(k, true);
+    }
+    cfg
+}
 
 /// Draws `app` at `w`×`h` and returns the screen as text, one line per row.
 pub fn draw(app: &mut App, w: u16, h: u16) -> String {

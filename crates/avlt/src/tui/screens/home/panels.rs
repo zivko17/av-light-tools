@@ -476,6 +476,10 @@ pub fn video(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
         }
         other => lines.extend(slot_line(other)),
     }
+    if !feeds.ndi_on {
+        f.render_widget(Paragraph::new(lines), inner);
+        return;
+    }
     lines.push(Line::default());
     match &feeds.ndi {
         Slot::Ready(n) => {

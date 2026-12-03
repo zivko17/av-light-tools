@@ -49,12 +49,21 @@ pub fn tool_visible(cfg: &TuiConfig, tool: Tool) -> bool {
     cfg.tools.get(key).unwrap_or(false)
 }
 
+/// The enabled tools, in list order.
+pub fn visible_tools(cfg: &TuiConfig) -> Vec<Tool> {
+    Tool::ALL
+        .into_iter()
+        .filter(|&t| tool_visible(cfg, t))
+        .collect()
+}
+
 /// Whether the NDI tools (and their feed) are on.
 pub fn ndi_on(cfg: &TuiConfig) -> bool {
     cfg.tools.ndi
 }
 
-/// The tab `App::go_to` switches to for `t`; `None` for targets that act in place.
+/// The tab `App::go_to` switches to for `t`; `None` for targets that act in place (none
+/// yet: Settings, Task 7, is the first).
 pub fn target_tab(t: &Target) -> Option<Tab> {
     Some(match t {
         Target::Tab(tab) => *tab,
@@ -68,10 +77,9 @@ pub fn target_tab(t: &Target) -> Option<Tab> {
             Action::Scan => Tab::Scan,
             Action::Kill | Action::Cleanup | Action::Reports | Action::Telemetry => Tab::System,
             Action::ExportEdid => Tab::Edid,
-            Action::RestartAdapter => Tab::Network,
+            Action::RestartAdapter | Action::FlushDns => Tab::Network,
             Action::AudioDevices | Action::AudioServices => Tab::Audio,
             Action::DisplayMode | Action::LaunchNdi(_) => Tab::Video,
-            Action::FlushDns => return None,
         },
     })
 }

@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use avlt_core::config::TuiConfig;
 use avlt_core::sys::weather::{WeatherFormat, weather_url};
 use avlt_core::{Error, Result};
 use ratatui::crossterm::event::{
@@ -48,7 +47,12 @@ fn cx(r: &Runner) -> Cx<'_> {
 }
 
 fn app() -> App {
-    App::with_feeds(runner(), TuiConfig::default(), false, Feeds::default())
+    App::with_feeds(
+        runner(),
+        crate::tui::test_util::all_on(),
+        false,
+        Feeds::default(),
+    )
 }
 
 /// Field `i` of `form` set to `v`.
