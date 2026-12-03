@@ -236,10 +236,18 @@ pub enum SaveOutcome {
     Created,
 }
 
+/// Sets `table[key]` to `new`, keeping the decor (comments, spacing) of an existing value.
+fn set_value(table: &mut toml_edit::Table, key: &str, mut new: toml_edit::Value) {
+    if let Some(old) = table.get(key).and_then(toml_edit::Item::as_value) {
+        *new.decor_mut() = old.decor().clone();
+    }
+    table[key] = toml_edit::Item::Value(new);
+}
+
 /// Writes `tui` into `exe_dir/avlt.toml` as the `[tui]` section, keeping comments and
 /// every other part of the file. Refuses (writing nothing) when the file does not parse.
 pub fn save_tui(exe_dir: &Path, tui: &TuiConfig) -> Result<SaveOutcome> {
-    use toml_edit::{Array, DocumentMut, Item, Table, value};
+    use toml_edit::{Array, DocumentMut, Item, Table};
 
     let path = exe_dir.join(CONFIG_FILE);
     let (mut doc, outcome) = match std::fs::read_to_string(&path) {
@@ -265,14 +273,14 @@ pub fn save_tui(exe_dir: &Path, tui: &TuiConfig) -> Result<SaveOutcome> {
     match &tui.watch {
         Some(list) => {
             let arr: Array = list.iter().map(String::as_str).collect();
-            table["watch"] = value(arr);
+            set_value(table, "watch", arr.into());
         }
         None => {
             table.remove("watch");
         }
     }
     match tui.graphs {
-        Some(g) => table["graphs"] = value(g.as_str()),
+        Some(g) => set_value(table, "graphs", g.as_str().into()),
         None => {
             table.remove("graphs");
         }
@@ -310,7 +318,7 @@ pub fn save_tui(exe_dir: &Path, tui: &TuiConfig) -> Result<SaveOutcome> {
         }
         let sub = table[name].as_table_mut().ok_or_else(bad)?;
         for (k, v) in keys.iter().zip(values) {
-            sub[*k] = value(v);
+            set_value(sub, k, v.into());
         }
     }
 
@@ -533,6 +541,22 @@ gateway = "10.0.0.1"
         let cfg = Config::load(dir.path()).unwrap();
         assert_eq!(cfg.iface.as_deref(), Some("Ethernet 2"));
         assert_eq!(cfg.tui, tui);
+    }
+
+    #[test]
+    fn save_keeps_trailing_comments_on_rewritten_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            "[tui]\nwatch = [\"a\"] # trail\n\n[tui.tabs]\naudio = true # no audio\n",
+        )
+        .unwrap();
+        let tui = sample_tui();
+        save_tui(dir.path(), &tui).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
+        assert!(text.contains("# trail"), "{text}");
+        assert!(text.contains("audio = false # no audio"), "{text}");
+        assert_eq!(Config::load(dir.path()).unwrap().tui, tui);
     }
 
     #[test]
