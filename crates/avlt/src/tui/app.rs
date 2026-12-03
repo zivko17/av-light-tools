@@ -4,6 +4,7 @@
 //! No I/O here: [`App::handle`] turns an [`Event`] into state changes and [`Effect`]s that
 //! the main loop carries out, so every key and click is tested without a terminal.
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use avlt_core::config::TuiConfig;
@@ -32,6 +33,7 @@ use super::screens::system::SystemScreen;
 use super::screens::tools::ToolsScreen;
 use super::screens::video::{VideoPane, VideoScreen};
 use super::theme::{AMBER, BG, BLUE, CYAN, DIM, FG, GREEN, MAGENTA, MIN_SIZE, graph_marker};
+use super::visibility;
 use super::widgets::{Confirm, is_altgr};
 use crate::jobs::Runner;
 
@@ -76,12 +78,6 @@ impl Tab {
         }
     }
 
-    /// The tab of key `1`–`8`.
-    pub fn from_digit(c: char) -> Option<Tab> {
-        let n = usize::try_from(c.to_digit(10)?).ok()?;
-        Tab::ALL.get(n.checked_sub(1)?).copied()
-    }
-
     /// The tab's number in the header.
     pub fn number(self) -> usize {
         Tab::ALL.iter().position(|&t| t == self).unwrap_or(0) + 1
@@ -97,6 +93,23 @@ impl Tab {
             Tab::Video | Tab::Edid => AMBER,
         }
     }
+}
+
+/// Shows the palette's tab and CLI entries the settings allow, numbering tabs by position.
+fn refresh_palette_base(palette: &mut Palette, cfg: &TuiConfig) {
+    let tabs = visibility::visible_tabs(cfg);
+    palette.filter_base(|e| {
+        if !visibility::target_visible(cfg, &e.target) {
+            return None;
+        }
+        let mut e = e.clone();
+        if let Target::Tab(t) = e.target
+            && let Some(i) = tabs.iter().position(|&x| x == t)
+        {
+            e.detail = format!("Go to tab {}", i + 1);
+        }
+        Some(e)
+    });
 }
 
 /// Something only the main loop can do (I/O, leaving the loop).
@@ -149,6 +162,14 @@ pub struct Cx<'a> {
 pub struct App {
     runner: Runner,
     admin: bool,
+    /// The `[tui]` settings in force.
+    config: TuiConfig,
+    /// `avlt.toml` could not be read: Settings must not overwrite it.
+    #[allow(dead_code)]
+    config_broken: bool,
+    /// Where `avlt.toml` lives (set by the main loop; `None` in tests).
+    #[allow(dead_code)]
+    config_dir: Option<PathBuf>,
     tab: Tab,
     /// The `?` overlay is open.
     help: bool,
@@ -188,9 +209,11 @@ pub struct App {
 
 impl App {
     /// The app with its live feeds started.
-    pub fn new(runner: Runner, config: TuiConfig, admin: bool) -> App {
+    pub fn new(runner: Runner, config: TuiConfig, admin: bool, config_broken: bool) -> App {
         let feeds = Feeds::start(&runner, &config);
-        App::with_feeds(runner, config, admin, feeds)
+        let mut app = App::with_feeds(runner, config, admin, feeds);
+        app.config_broken = config_broken;
+        app
     }
 
     /// The app over `feeds` as given (tests pass `Feeds::default()`, which reads nothing).
@@ -199,15 +222,20 @@ impl App {
         let mut scan_state = ScanState::default();
         // Before the first event: the first draw already knows the adapter is loading.
         scan_state.follow_adapter(&feeds.adapter);
+        let mut palette = Palette::new();
+        refresh_palette_base(&mut palette, &config);
         App {
             runner,
             admin,
+            config: config.clone(),
+            config_broken: false,
+            config_dir: None,
             tab: Tab::Home,
             help: false,
             in_event: false,
             posted: false,
             confirm_quit: None,
-            palette: Palette::new(),
+            palette,
             marker: graph_marker(config.graphs, wt_session),
             feeds,
             scan_state,
@@ -233,7 +261,42 @@ impl App {
         self.tab
     }
 
+    /// The `[tui]` settings in force.
+    #[allow(dead_code)]
+    pub fn config(&self) -> &TuiConfig {
+        &self.config
+    }
+
+    /// Puts new settings in force: the palette and header follow them, and the app goes
+    /// Home when the current tab is now hidden.
+    #[allow(dead_code)]
+    pub fn apply_config(&mut self, cfg: TuiConfig) {
+        let wt_session = std::env::var_os("WT_SESSION").is_some();
+        self.marker = graph_marker(cfg.graphs, wt_session);
+        self.config = cfg;
+        refresh_palette_base(&mut self.palette, &self.config);
+        if !visibility::tab_visible(&self.config, self.tab) {
+            self.set_tab(Tab::Home);
+        }
+    }
+
+    /// The tab of key `1`–`8`: the digit counts the shown tabs.
+    fn tab_for_digit(&self, c: char) -> Option<Tab> {
+        let n = usize::try_from(c.to_digit(10)?).ok()?;
+        visibility::visible_tabs(&self.config)
+            .get(n.checked_sub(1)?)
+            .copied()
+    }
+
+    /// Switches to `tab`; a hidden one is not entered (a notice says how to show it).
     pub fn set_tab(&mut self, tab: Tab) {
+        if !visibility::tab_visible(&self.config, tab) {
+            self.post(Notice {
+                text: format!("{} tab is hidden — press , to show it", tab.title()),
+                level: None,
+            });
+            return;
+        }
         if self.tab == Tab::Network && tab != Tab::Network {
             self.network.leave();
         }
@@ -356,6 +419,7 @@ impl App {
             .iter()
             .flat_map(|&t| self.screen_of(t).palette_entries())
             .chain(self.scan_state.palette_entries())
+            .filter(|e| visibility::target_visible(&self.config, &e.target))
             .collect()
     }
 
@@ -539,8 +603,8 @@ impl App {
             return;
         }
         match k.code {
-            KeyCode::Char(c) if Tab::from_digit(c).is_some() => {
-                if let Some(tab) = Tab::from_digit(c) {
+            KeyCode::Char(c) if self.tab_for_digit(c).is_some() => {
+                if let Some(tab) = self.tab_for_digit(c) {
                     self.set_tab(tab);
                 }
             }
@@ -744,6 +808,10 @@ impl App {
                 self.system.leave();
             }
             Target::Action(Action::FlushDns) => {
+                // With Network hidden, `set_tab` explains and there is no pane to point at.
+                if !visibility::tab_visible(&self.config, Tab::Network) {
+                    return self.set_tab(Tab::Network);
+                }
                 self.set_tab(Tab::Network);
                 self.network.open(NetPane::IpConfig);
                 self.post(Notice {
@@ -913,7 +981,14 @@ impl App {
             Constraint::Length(1),
         ])
         .areas(area);
-        self.tab_areas = chrome::render_header(f, header, self.tab, &self.host, self.admin);
+        self.tab_areas = chrome::render_header(
+            f,
+            header,
+            &visibility::visible_tabs(&self.config),
+            self.tab,
+            &self.host,
+            self.admin,
+        );
         match self.tab {
             Tab::Home => {
                 self.home
@@ -951,6 +1026,7 @@ mod tests {
     use super::*;
     use crate::jobs::{NoWake, Runner};
     use crate::tui::event::Event;
+    use crate::tui::screens::tools::Tool;
     use crate::tui::test_util::draw;
     use avlt_core::config::TuiConfig;
     use ratatui::Terminal;
@@ -1057,7 +1133,7 @@ mod tests {
     #[test]
     fn live_feeds_fill_on_events_and_are_not_busy() {
         let runner = Runner::new(Arc::new(NoWake), "avlt-tui-test").unwrap();
-        let mut a = App::new(runner, TuiConfig::default(), false);
+        let mut a = App::new(runner, TuiConfig::default(), false, false);
         let end = Instant::now() + Duration::from_secs(2);
         while a.feeds().telemetry.failed().is_none() && Instant::now() < end {
             a.handle(Event::Tick);
@@ -1487,7 +1563,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
 
     #[test]
     fn palette_actions_never_execute_destructive() {
-        let mut a = app();
+        let mut a = app_all_on();
         // Flush DNS: Network on IP config, nothing started.
         assert!(run_entry(&mut a, "Flush DNS").is_empty());
         assert_eq!(a.tab(), Tab::Network);
@@ -1535,7 +1611,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
 
     #[test]
     fn palette_new_actions_open_their_screen() {
-        let mut a = app();
+        let mut a = app_all_on();
         for (title, tab) in [
             ("Ping", Tab::Network),
             ("Ports", Tab::Network),
@@ -1570,7 +1646,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
 
     #[test]
     fn palette_lists_every_tool_and_ndi_app() {
-        let a = app();
+        let a = app_all_on();
         let entries: Vec<Entry> = a
             .palette
             .base
@@ -2014,12 +2090,149 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
 
     #[test]
     fn tab_digits() {
-        assert_eq!(Tab::from_digit('1'), Some(Tab::Home));
-        assert_eq!(Tab::from_digit('8'), Some(Tab::Tools));
-        assert_eq!(Tab::from_digit('0'), None);
-        assert_eq!(Tab::from_digit('9'), None);
-        assert_eq!(Tab::from_digit('a'), None);
+        let a = app();
+        assert_eq!(a.tab_for_digit('1'), Some(Tab::Home));
+        assert_eq!(a.tab_for_digit('8'), Some(Tab::Tools));
+        assert_eq!(a.tab_for_digit('0'), None);
+        assert_eq!(a.tab_for_digit('9'), None);
+        assert_eq!(a.tab_for_digit('a'), None);
         assert_eq!(Tab::Edid.title(), "EDID");
+    }
+
+    /// Everything on: all tools and NDI.
+    fn all_on() -> TuiConfig {
+        let mut cfg = TuiConfig::default();
+        for k in avlt_core::config::ToolSet::KEYS {
+            cfg.tools.set(k, true);
+        }
+        cfg
+    }
+
+    fn app_all_on() -> App {
+        let mut a = app();
+        a.apply_config(all_on());
+        a
+    }
+
+    fn audio_hidden() -> TuiConfig {
+        let mut cfg = TuiConfig::default();
+        cfg.tabs.audio = false;
+        cfg
+    }
+
+    #[test]
+    fn digits_follow_visible_tabs() {
+        let mut a = app();
+        a.apply_config(audio_hidden());
+        a.handle(key('5'));
+        assert_eq!(a.tab(), Tab::Video);
+        a.handle(key('8'));
+        assert_eq!(a.tab(), Tab::Video);
+        a.handle(key('7'));
+        assert_eq!(a.tab(), Tab::Tools);
+    }
+
+    #[test]
+    fn hiding_current_tab_goes_home() {
+        let mut a = app();
+        a.set_tab(Tab::Audio);
+        a.apply_config(audio_hidden());
+        assert_eq!(a.tab(), Tab::Home);
+    }
+
+    #[test]
+    fn hidden_tab_is_not_entered_and_explains() {
+        let mut a = app();
+        a.apply_config(audio_hidden());
+        a.set_tab(Tab::Audio);
+        assert_eq!(a.tab(), Tab::Home);
+        let n = a.current_notice().unwrap();
+        assert_eq!(n.text, "Audio tab is hidden — press , to show it");
+        assert_eq!(n.level, None);
+    }
+
+    #[test]
+    fn header_lists_only_visible_tabs() {
+        let mut a = app();
+        a.apply_config(audio_hidden());
+        let s = draw(&mut a, 160, 48);
+        let header = s.lines().next().unwrap();
+        assert!(header.contains("5 Video"), "{header}");
+        assert!(!header.contains("Audio"), "{header}");
+    }
+
+    #[test]
+    fn click_on_renumbered_tab() {
+        let mut a = app();
+        a.apply_config(audio_hidden());
+        let s = draw(&mut a, 160, 48);
+        let header = s.lines().next().unwrap();
+        let at = header[..header.find("Video").unwrap()].chars().count();
+        a.handle(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: u16::try_from(at).unwrap(),
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }));
+        assert_eq!(a.tab(), Tab::Video);
+    }
+
+    fn all_entries(a: &App) -> Vec<Entry> {
+        a.palette
+            .base
+            .iter()
+            .cloned()
+            .chain(a.palette_entries())
+            .collect()
+    }
+
+    #[test]
+    fn palette_drops_hidden_targets() {
+        let mut a = app();
+        let entries = all_entries(&a);
+        assert!(
+            entries
+                .iter()
+                .all(|e| !matches!(e.target, Target::Tool(Tool::Calc(_))) && e.group != "ndi")
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.target == Target::Tool(Tool::Timer))
+        );
+        let mut cfg = TuiConfig::default();
+        cfg.tabs.network = false;
+        a.apply_config(cfg);
+        let entries = all_entries(&a);
+        assert!(
+            entries
+                .iter()
+                .all(|e| visibility::target_tab(&e.target) != Some(Tab::Network))
+        );
+        assert!(
+            entries
+                .iter()
+                .any(|e| e.title == "net flushdns" || e.target == Target::Action(Action::FlushDns))
+        );
+        // Tab entries are numbered by position.
+        let video = entries
+            .iter()
+            .find(|e| e.target == Target::Tab(Tab::Video))
+            .unwrap();
+        assert_eq!(video.detail, "Go to tab 5");
+    }
+
+    #[test]
+    fn target_tab_matches_go_to() {
+        let mut a = app_all_on();
+        for e in all_entries(&a) {
+            let Some(t) = visibility::target_tab(&e.target) else {
+                continue;
+            };
+            a.set_tab(Tab::Home);
+            a.go_to(e.target, &mut Vec::new());
+            assert_eq!(a.tab(), t, "{}", e.title);
+        }
     }
 
     #[test]

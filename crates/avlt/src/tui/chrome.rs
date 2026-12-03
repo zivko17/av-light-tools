@@ -40,6 +40,7 @@ pub fn line_width(spans: &[Span]) -> u16 {
 pub fn render_header(
     f: &mut Frame,
     area: Rect,
+    tabs: &[Tab],
     active: Tab,
     host: &str,
     admin: bool,
@@ -50,8 +51,8 @@ pub fn render_header(
         Span::raw("  "),
     ];
     let mut x = area.x + line_width(&spans);
-    for tab in Tab::ALL {
-        let n = tab.number();
+    for (i, &tab) in tabs.iter().enumerate() {
+        let n = i + 1;
         let start = spans.len();
         if tab == active {
             spans.push(Span::styled(

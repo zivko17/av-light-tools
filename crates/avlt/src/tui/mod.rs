@@ -11,6 +11,7 @@ pub mod palette;
 pub mod screen;
 pub mod screens;
 pub mod theme;
+pub mod visibility;
 pub mod widgets;
 
 #[cfg(test)]
@@ -45,7 +46,7 @@ pub fn run() -> Result<()> {
     let admin = avlt_platform::admin::is_admin();
     let (tx, rx) = mpsc::channel();
     let runner = Runner::new(Arc::new(ChannelWake(tx.clone())), "avlt-tui-worker")?;
-    let mut app = App::new(runner, config, admin);
+    let mut app = App::new(runner, config, admin, config_error.is_some());
     if let Some(e) = config_error {
         app.notify(format!("avlt.toml ignored: {e}"), Level::Bad);
     }

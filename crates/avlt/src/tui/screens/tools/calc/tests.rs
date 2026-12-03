@@ -411,6 +411,11 @@ fn form_keys_are_text_in_tools() {
 #[test]
 fn palette_opens_calculator() {
     let mut a = app();
+    let mut cfg = TuiConfig::default();
+    for k in avlt_core::config::ToolSet::KEYS {
+        cfg.tools.set(k, true);
+    }
+    a.apply_config(cfg);
     a.handle(Event::Key(KeyEvent::new(
         KeyCode::Char('p'),
         KeyModifiers::CONTROL,

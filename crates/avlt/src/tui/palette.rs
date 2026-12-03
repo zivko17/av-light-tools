@@ -290,6 +290,8 @@ pub struct Palette {
     open: bool,
     input: TextInput,
     /// Tabs and CLI commands, built once.
+    all_base: Vec<Entry>,
+    /// `all_base` as the settings show it.
     pub(crate) base: Vec<Entry>,
     /// What the screens offered at the last open.
     screen: Vec<Entry>,
@@ -312,10 +314,12 @@ impl Default for Palette {
 
 impl Palette {
     pub fn new() -> Palette {
+        let all_base = base_entries();
         Palette {
             open: false,
             input: TextInput::default(),
-            base: base_entries(),
+            base: all_base.clone(),
+            all_base,
             screen: Vec::new(),
             items: Vec::new(),
             hits: Vec::new(),
@@ -338,6 +342,12 @@ impl Palette {
     /// Sets the screens' entries (hosts, displays, actions) for the next [`Palette::open`].
     pub fn set_screen_entries(&mut self, entries: Vec<Entry>) {
         self.screen = entries;
+    }
+
+    /// Keeps the base entries `show` maps to `Some` (it may also reword them), from the
+    /// full set each time, for the next [`Palette::open`].
+    pub fn filter_base(&mut self, show: impl Fn(&Entry) -> Option<Entry>) {
+        self.base = self.all_base.iter().filter_map(show).collect();
     }
 
     /// Opens with an empty query.
