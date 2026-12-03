@@ -244,17 +244,44 @@ fn set_value(table: &mut toml_edit::Table, key: &str, mut new: toml_edit::Value)
     table[key] = toml_edit::Item::Value(new);
 }
 
-/// Writes `tui` into `exe_dir/avlt.toml` as the `[tui]` section, keeping comments and
-/// every other part of the file. Refuses (writing nothing) when the file does not parse.
-pub fn save_tui(exe_dir: &Path, tui: &TuiConfig) -> Result<SaveOutcome> {
+/// Why [`save_tui`] wrote nothing.
+#[derive(Debug, thiserror::Error)]
+pub enum SaveError {
+    /// The existing `avlt.toml` does not parse, or does not load as a [`Config`].
+    #[error("{0}")]
+    Broken(String),
+    /// Anything else (the file could not be read or written, `tui` is not a table).
+    #[error(transparent)]
+    Other(#[from] Error),
+}
+
+impl From<std::io::Error> for SaveError {
+    fn from(e: std::io::Error) -> Self {
+        SaveError::Other(e.into())
+    }
+}
+
+/// UTF-8 byte order mark (Windows Notepad may start a file with one).
+const BOM: char = '\u{feff}';
+
+/// Writes `tui` into `exe_dir/avlt.toml` as the `[tui]` section, keeping comments, line
+/// endings, a leading BOM and every other part of the file. Refuses (writing nothing)
+/// with [`SaveError::Broken`] when the file does not load as a [`Config`].
+pub fn save_tui(exe_dir: &Path, tui: &TuiConfig) -> std::result::Result<SaveOutcome, SaveError> {
     use toml_edit::{Array, DocumentMut, Item, Table};
 
     let path = exe_dir.join(CONFIG_FILE);
+    let mut bom = false;
+    let mut crlf = false;
     let (mut doc, outcome) = match std::fs::read_to_string(&path) {
         Ok(text) => {
-            let doc = text
-                .parse::<DocumentMut>()
-                .map_err(|e| Error::InvalidInput(format!("{}: {e}", path.display())))?;
+            bom = text.starts_with(BOM);
+            crlf = text.contains("\r\n");
+            let text = text.strip_prefix(BOM).unwrap_or(&text);
+            let broken =
+                |e: &dyn std::fmt::Display| SaveError::Broken(format!("{}: {e}", path.display()));
+            let doc = text.parse::<DocumentMut>().map_err(|e| broken(&e))?;
+            toml::from_str::<Config>(text).map_err(|e| broken(&e))?;
             (doc, SaveOutcome::Updated)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -264,11 +291,17 @@ pub fn save_tui(exe_dir: &Path, tui: &TuiConfig) -> Result<SaveOutcome> {
     };
     let bad = || Error::InvalidInput(format!("{}: `tui` is not a table", path.display()));
 
-    if !doc.contains_key("tui") {
+    let created = !doc.contains_key("tui");
+    if created {
         doc["tui"] = Item::Table(Table::new());
     }
     let table = doc["tui"].as_table_mut().ok_or_else(bad)?;
-    table.set_implicit(false);
+    // A new `[tui]` gets a header only when it holds keys of its own; a header the user
+    // wrote stays.
+    let has_keys = tui.watch.is_some() || tui.graphs.is_some();
+    if created || has_keys {
+        table.set_implicit(!has_keys);
+    }
 
     match &tui.watch {
         Some(list) => {
@@ -322,8 +355,15 @@ pub fn save_tui(exe_dir: &Path, tui: &TuiConfig) -> Result<SaveOutcome> {
         }
     }
 
+    let mut out = doc.to_string();
+    if crlf {
+        out = out.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    if bom {
+        out.insert(0, BOM);
+    }
     let tmp = exe_dir.join(format!("{CONFIG_FILE}.tmp"));
-    std::fs::write(&tmp, doc.to_string())?;
+    std::fs::write(&tmp, out)?;
     if let Err(e) = std::fs::rename(&tmp, &path) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.into());
@@ -608,7 +648,74 @@ gateway = "10.0.0.1"
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(CONFIG_FILE);
         std::fs::write(&path, "iface = \n").unwrap();
-        assert!(save_tui(dir.path(), &TuiConfig::default()).is_err());
+        let err = save_tui(dir.path(), &TuiConfig::default()).unwrap_err();
+        assert!(matches!(err, SaveError::Broken(_)), "{err:?}");
         assert_eq!(std::fs::read(&path).unwrap(), b"iface = \n");
+    }
+
+    #[test]
+    fn save_refuses_schema_invalid_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        for text in ["iface = 5\n", "[tui.tabs]\naudoi = false\n"] {
+            std::fs::write(&path, text).unwrap();
+            let err = save_tui(dir.path(), &sample_tui()).unwrap_err();
+            assert!(matches!(err, SaveError::Broken(_)), "{text}: {err:?}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn save_inline_tui_is_not_broken() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(CONFIG_FILE),
+            "tui = { graphs = \"block\" }\n",
+        )
+        .unwrap();
+        let err = save_tui(dir.path(), &sample_tui()).unwrap_err();
+        assert!(matches!(err, SaveError::Other(_)), "{err:?}");
+    }
+
+    #[test]
+    fn save_keeps_crlf_and_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        let mut tui = sample_tui();
+        save_tui(dir.path(), &tui).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        // A Notepad-style file: BOM, comments, CRLF everywhere.
+        let lf = format!("# my notes\niface = \"Ethernet 2\"  # wired\n\n{saved}");
+        let original = format!("\u{feff}{}", lf.replace('\n', "\r\n"));
+        std::fs::write(&path, &original).unwrap();
+        tui.tabs.video = false;
+        save_tui(dir.path(), &tui).unwrap();
+        let after = std::fs::read_to_string(&path).unwrap();
+        let at = original.find("[tui.tabs]").unwrap();
+        let want = format!(
+            "{}{}",
+            &original[..at],
+            original[at..].replacen("video = true", "video = false", 1)
+        );
+        assert_ne!(want, original);
+        assert_eq!(after, want);
+        let cfg = Config::load(dir.path()).unwrap();
+        assert_eq!(cfg.iface.as_deref(), Some("Ethernet 2"));
+        assert_eq!(cfg.tui, tui);
+    }
+
+    #[test]
+    fn save_defaults_writes_no_bare_tui_header() {
+        let dir = tempfile::tempdir().unwrap();
+        save_tui(dir.path(), &TuiConfig::default()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
+        assert!(!text.lines().any(|l| l.trim() == "[tui]"), "{text}");
+        assert!(text.contains("[tui.tabs]"), "{text}");
+        assert_eq!(Config::load(dir.path()).unwrap().tui, TuiConfig::default());
+        // A header the user wrote stays.
+        std::fs::write(dir.path().join(CONFIG_FILE), "[tui]\n").unwrap();
+        save_tui(dir.path(), &TuiConfig::default()).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
+        assert!(text.lines().any(|l| l.trim() == "[tui]"), "{text}");
     }
 }

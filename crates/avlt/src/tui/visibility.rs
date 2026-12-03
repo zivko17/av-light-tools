@@ -36,6 +36,14 @@ pub fn visible_tabs(cfg: &TuiConfig) -> Vec<Tab> {
         .collect()
 }
 
+/// The key of `tab` (`1`-based position among the shown tabs); `None` when hidden.
+pub fn tab_number(cfg: &TuiConfig, tab: Tab) -> Option<usize> {
+    visible_tabs(cfg)
+        .iter()
+        .position(|&t| t == tab)
+        .map(|i| i + 1)
+}
+
 /// Whether the Home panel `p` is shown (`[tui.home]`).
 pub fn panel_visible(cfg: &TuiConfig, p: HomePanel) -> bool {
     cfg.home.get(p.key()).unwrap_or(true)

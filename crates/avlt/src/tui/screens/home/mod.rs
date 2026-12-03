@@ -91,6 +91,8 @@ impl HomePanel {
 pub struct HomeScreen {
     pub focus: HomePanel,
     visible: Vec<HomePanel>,
+    /// The shown tabs, in header order: a panel's hint gives its tab's key.
+    tabs: Vec<Tab>,
     areas: Vec<(Rect, HomePanel)>,
 }
 
@@ -99,6 +101,7 @@ impl Default for HomeScreen {
         HomeScreen {
             focus: HomePanel::default(),
             visible: HomePanel::ALL.to_vec(),
+            tabs: Tab::ALL.to_vec(),
             areas: Vec::new(),
         }
     }
@@ -117,6 +120,16 @@ impl HomeScreen {
         if !self.visible.contains(&self.focus) {
             self.focus = self.visible.first().copied().unwrap_or_default();
         }
+    }
+
+    /// Sets the shown tabs (in header order), which number the panels' hints.
+    pub fn set_tabs(&mut self, tabs: Vec<Tab>) {
+        self.tabs = tabs;
+    }
+
+    /// The key of `p`'s tab (`1`-based); `None` when that tab is hidden.
+    fn tab_number(&self, p: HomePanel) -> Option<usize> {
+        self.tabs.iter().position(|&t| t == p.tab()).map(|i| i + 1)
     }
 
     /// Moves the focus by `step` over the shown panels.
@@ -158,7 +171,7 @@ impl HomeScreen {
     }
 
     pub fn render(&mut self, f: &mut Frame, area: Rect, feeds: &Feeds, marker: Marker) {
-        self.areas = layout(area, &self.visible);
+        self.areas = layout(area, &self.visible, feeds.pings.len());
         if self.areas.is_empty() {
             f.render_widget(
                 Paragraph::new(EMPTY).style(ratatui::style::Style::new().fg(DIM)),
@@ -168,23 +181,54 @@ impl HomeScreen {
         }
         for &(r, p) in &self.areas {
             let focus = p == self.focus;
+            let tab = self.tab_number(p);
             match p {
-                HomePanel::Network => panels::network(f, r, feeds, focus, marker),
+                HomePanel::Network => panels::network(f, r, feeds, focus, marker, tab),
                 HomePanel::Traffic => panels::traffic(f, r, feeds, focus, marker),
                 HomePanel::Latency => panels::latency(f, r, feeds, focus, marker),
-                HomePanel::System => panels::system(f, r, feeds, focus),
-                HomePanel::Audio => panels::audio(f, r, feeds, focus),
-                HomePanel::Video => panels::video(f, r, feeds, focus),
-                HomePanel::Edid => panels::edid(f, r, feeds, focus),
+                HomePanel::System => panels::system(f, r, feeds, focus, tab),
+                HomePanel::Audio => panels::audio(f, r, feeds, focus, tab),
+                HomePanel::Video => panels::video(f, r, feeds, focus, tab),
+                HomePanel::Edid => panels::edid(f, r, feeds, focus, tab),
             }
         }
     }
 }
 
+/// Lines a panel needs to show its key figures (borders included). Latency needs two
+/// per target (name and ms, then min · avg · max), or one when `tight`.
+fn need(p: HomePanel, targets: u16, tight: bool) -> u16 {
+    match p {
+        HomePanel::Network => 7,
+        HomePanel::Latency if tight => 2 + targets.max(1),
+        HomePanel::Latency => 2 + 2 * targets.max(1),
+        HomePanel::Traffic => 5,
+        HomePanel::System | HomePanel::Audio | HomePanel::Video | HomePanel::Edid => 6,
+    }
+}
+
+/// Row heights summing to `total`: each row gets its need, then the spare lines go to
+/// the shortest rows (all but the last stop at [`ROW_H`]). `None` when the needs do not
+/// fit.
+fn share(total: u16, needs: &[u16]) -> Option<Vec<u16>> {
+    let mut left = total.checked_sub(needs.iter().sum())?;
+    let mut h = needs.to_vec();
+    let last = h.len().checked_sub(1)?;
+    while left > 0 {
+        let grow = (0..h.len())
+            .filter(|&i| i == last || h[i] < ROW_H)
+            .min_by_key(|&i| h[i])?;
+        h[grow] += 1;
+        left -= 1;
+    }
+    Some(h)
+}
+
 /// Where each shown panel goes in `area`: hidden panels drop out, a row's panels split
 /// it evenly (Traffic and EDID 62/38 when both are shown), empty rows vanish, and the
-/// last row fills to the bottom.
-fn layout(area: Rect, visible: &[HomePanel]) -> Vec<(Rect, HomePanel)> {
+/// last row fills to the bottom. When short, rows get what their panels need first
+/// (`targets` sizes Latency), then the rest is shared.
+fn layout(area: Rect, visible: &[HomePanel], targets: usize) -> Vec<(Rect, HomePanel)> {
     use HomePanel as P;
     let plan: &[&[HomePanel]] = if area.width >= FULL_COLS {
         &[
@@ -216,14 +260,33 @@ fn layout(area: Rect, visible: &[HomePanel]) -> Vec<(Rect, HomePanel)> {
     if n == 0 {
         return Vec::new();
     }
-    let h = ROW_H.min(area.height / n);
-    let constraints = (0..rows.len()).map(|i| {
-        if i + 1 == rows.len() {
-            Constraint::Fill(1)
-        } else {
-            Constraint::Length(h)
+    let targets = u16::try_from(targets).unwrap_or(u16::MAX).min(20);
+    let needs = |tight: bool| -> Vec<u16> {
+        rows.iter()
+            .map(|r| {
+                r.iter()
+                    .map(|&p| need(p, targets, tight))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect()
+    };
+    let heights = share(area.height, &needs(false)).or_else(|| share(area.height, &needs(true)));
+    let constraints: Vec<Constraint> = match heights {
+        Some(hs) => hs.into_iter().map(Constraint::Length).collect(),
+        None => {
+            let h = ROW_H.min(area.height / n);
+            (0..rows.len())
+                .map(|i| {
+                    if i + 1 == rows.len() {
+                        Constraint::Fill(1)
+                    } else {
+                        Constraint::Length(h)
+                    }
+                })
+                .collect()
         }
-    });
+    };
     let bands = Layout::vertical(constraints).split(area);
     let mut out = Vec::new();
     for (row, band) in rows.iter().zip(bands.iter()) {

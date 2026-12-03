@@ -142,7 +142,7 @@ fn rects(area: Rect, hidden: &[HomePanel]) -> Vec<(Rect, HomePanel)> {
         .into_iter()
         .filter(|p| !hidden.contains(p))
         .collect();
-    layout(area, &vis)
+    layout(area, &vis, 4)
 }
 
 fn rect_of(l: &[(Rect, HomePanel)], p: HomePanel) -> Rect {
@@ -257,7 +257,9 @@ fn home_edid_wraps() {
     ];
     let mut feeds = Feeds::default();
     feeds.edid = crate::tui::feeds::Slot::Ready(vec![e]);
-    let s = crate::tui::test_util::draw_with(60, 7, |f| panels::edid(f, f.area(), &feeds, false));
+    let s = crate::tui::test_util::draw_with(60, 7, |f| {
+        panels::edid(f, f.area(), &feeds, false, Some(7))
+    });
     let words: Vec<&str> = warn.split_whitespace().collect();
     let mut warn_rows = 0;
     for row in s.lines() {
@@ -306,7 +308,7 @@ fn graph_feeds() -> Feeds {
 fn network_panel_shows_now_peak_and_scale() {
     let feeds = graph_feeds();
     let s = crate::tui::test_util::draw_with(100, 14, |f| {
-        panels::network(f, f.area(), &feeds, false, Marker::Braille)
+        panels::network(f, f.area(), &feeds, false, Marker::Braille, Some(2))
     });
     assert!(s.contains("peak 43 Mb/s"), "{s}");
     assert!(s.contains("50 Mb/s"), "{s}");
@@ -364,4 +366,94 @@ fn traffic_panel_axis_labels() {
     for want in ["50 Mb/s", "25 Mb/s", " 0 ", "last 5 min", "▼ RX", "▲ TX"] {
         assert!(s.contains(want), "missing {want:?}\n{s}");
     }
+}
+
+#[test]
+fn panel_hints_follow_hidden_tabs() {
+    let mut a = app(sample::feeds());
+    let s = draw(&mut a, 170, 48);
+    for want in ["2 detail", "4 detail", "5 detail", "6 detail", "7 detail"] {
+        assert!(s.contains(want), "missing {want}\n{s}");
+    }
+    let mut cfg = crate::tui::test_util::all_on();
+    cfg.tabs.network = false;
+    cfg.tabs.audio = false;
+    a.apply_config(cfg);
+    let s = draw(&mut a, 170, 48);
+    // Home 1, Scan 2, System 3, Video 4, EDID 5, Tools 6.
+    for want in ["3 detail", "4 detail", "5 detail"] {
+        assert!(s.contains(want), "missing {want}\n{s}");
+    }
+    for gone in ["2 detail", "6 detail", "7 detail"] {
+        assert!(!s.contains(gone), "{gone} left\n{s}");
+    }
+    // The Network panel's tab is hidden: its bottom edge (shared with Latency) has no hint.
+    let net_bottom = s
+        .lines()
+        .find(|l| l.contains('╰') && l.contains("continuous ping"))
+        .unwrap();
+    assert!(!net_bottom.contains("detail"), "{net_bottom}");
+}
+
+#[test]
+fn short_home_keeps_key_figures() {
+    // Windows Terminal's default 120×30 and the narrowest sizes: the Network panel
+    // keeps RX/TX, Latency its min · avg · max and loss, Traffic stays.
+    for (w, h) in [(100, 30), (120, 30), (139, 34)] {
+        let mut a = app(graph_feeds());
+        let s = draw(&mut a, w, h);
+        assert_eq!(s.matches("▼ RX").count(), 2, "{w}×{h}\n{s}");
+        assert_eq!(s.matches("▲ TX").count(), 2, "{w}×{h}\n{s}");
+        assert!(s.contains("peak 43 Mb/s"), "{w}×{h}\n{s}");
+        assert_eq!(s.matches("avg ").count(), 4, "{w}×{h}\n{s}");
+        assert_eq!(s.matches("loss 0.0 %").count(), 4, "{w}×{h}\n{s}");
+        assert!(s.contains("TRAFFIC"), "{w}×{h}\n{s}");
+    }
+}
+
+#[test]
+fn short_home_with_many_targets_keeps_stats() {
+    let mut feeds = graph_feeds();
+    let extra = feeds.pings[1].clone();
+    feeds.pings.extend([extra.clone(), extra]);
+    let mut a = app(feeds);
+    let s = draw(&mut a, 100, 30);
+    // One line per target: name, ms and min avg max, nothing cut.
+    assert_eq!(s.matches("avg ").count(), 6, "{s}");
+    assert_eq!(s.matches("max 1.0 ").count(), 4, "{s}");
+    assert!(s.contains("peak 43 Mb/s"), "{s}");
+}
+
+#[test]
+fn network_panel_drops_spacer_when_short() {
+    let feeds = graph_feeds();
+    for h in [7, 6] {
+        let s = crate::tui::test_util::draw_with(60, h, |f| {
+            panels::network(f, f.area(), &feeds, false, Marker::Braille, Some(2))
+        });
+        assert!(s.contains("▼ RX") && s.contains("▲ TX"), "{s}");
+    }
+}
+
+#[test]
+fn short_layout_shares_by_need() {
+    // 120×30: body 27. Latency's four targets get two lines each, Traffic the rest.
+    let l = rects(Rect::new(0, 0, 120, 27), &[]);
+    let h = |p| rect_of(&l, p).height;
+    assert_eq!(h(HomePanel::Network), 10);
+    assert_eq!(h(HomePanel::System), 6);
+    assert_eq!(h(HomePanel::Video), 6);
+    assert_eq!(h(HomePanel::Traffic), 5);
+    // Spare lines go to the shortest rows first.
+    let l = rects(Rect::new(0, 0, 130, 37), &[]);
+    let hs: Vec<u16> = [
+        HomePanel::Network,
+        HomePanel::System,
+        HomePanel::Video,
+        HomePanel::Traffic,
+    ]
+    .into_iter()
+    .map(|p| rect_of(&l, p).height)
+    .collect();
+    assert_eq!(hs, [10, 9, 9, 9]);
 }

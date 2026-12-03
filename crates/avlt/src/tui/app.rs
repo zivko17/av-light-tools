@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use avlt_core::config::{SaveOutcome, TuiConfig};
+use avlt_core::config::{SaveError, SaveOutcome, TuiConfig};
 use avlt_core::sys::format::Level;
 use ratatui::Frame;
 use ratatui::crossterm::event::{
@@ -98,19 +98,61 @@ impl Tab {
 
 /// Shows the palette's tab and CLI entries the settings allow, numbering tabs by position.
 fn refresh_palette_base(palette: &mut Palette, cfg: &TuiConfig) {
-    let tabs = visibility::visible_tabs(cfg);
     palette.filter_base(|e| {
         if !visibility::target_visible(cfg, &e.target) {
             return None;
         }
         let mut e = e.clone();
         if let Target::Tab(t) = e.target
-            && let Some(i) = tabs.iter().position(|&x| x == t)
+            && let Some(n) = visibility::tab_number(cfg, t)
         {
-            e.detail = format!("Go to tab {}", i + 1);
+            e.detail = format!("Go to tab {n}");
         }
         Some(e)
     });
+}
+
+/// Renumbers the `(tab N)` that ends an entry's detail to the key its tab has now.
+fn renumber_tab_suffix(cfg: &TuiConfig, e: &mut Entry) {
+    let Some(start) = e.detail.rfind(" (tab ") else {
+        return;
+    };
+    if !e.detail.ends_with(')') {
+        return;
+    }
+    let Some(n) = visibility::target_tab(&e.target).and_then(|t| visibility::tab_number(cfg, t))
+    else {
+        return;
+    };
+    e.detail.truncate(start);
+    e.detail.push_str(&format!(" (tab {n})"));
+}
+
+/// Puts on `into` what changed from `old` to `new`. The target list goes over only when
+/// `into` still has the list the change was made on.
+fn merge_change(old: &TuiConfig, new: &TuiConfig, into: &mut TuiConfig) {
+    use avlt_core::config::{HomePanels, TabSet, ToolSet};
+    for k in HomePanels::KEYS {
+        if let Some(v) = new.home.get(k).filter(|&v| old.home.get(k) != Some(v)) {
+            into.home.set(k, v);
+        }
+    }
+    for k in TabSet::KEYS {
+        if let Some(v) = new.tabs.get(k).filter(|&v| old.tabs.get(k) != Some(v)) {
+            into.tabs.set(k, v);
+        }
+    }
+    for k in ToolSet::KEYS {
+        if let Some(v) = new.tools.get(k).filter(|&v| old.tools.get(k) != Some(v)) {
+            into.tools.set(k, v);
+        }
+    }
+    if new.graphs != old.graphs {
+        into.graphs = new.graphs;
+    }
+    if new.watch != old.watch && into.watch == old.watch {
+        into.watch.clone_from(&new.watch);
+    }
 }
 
 /// Something only the main loop can do (I/O, leaving the loop).
@@ -234,6 +276,7 @@ impl App {
         video.set_ndi(feeds.ndi_on);
         let mut home = HomeScreen::default();
         home.set_visible(visibility::visible_home(&config));
+        home.set_tabs(visibility::visible_tabs(&config));
         App {
             runner,
             admin,
@@ -297,6 +340,7 @@ impl App {
         self.video.set_ndi(ndi);
         self.home
             .set_visible(visibility::visible_home(&self.config));
+        self.home.set_tabs(visibility::visible_tabs(&self.config));
         refresh_palette_base(&mut self.palette, &self.config);
         if !visibility::tab_visible(&self.config, self.tab) {
             self.set_tab(Tab::Home);
@@ -443,6 +487,10 @@ impl App {
             .flat_map(|&t| self.screen_of(t).palette_entries())
             .chain(self.scan_state.palette_entries())
             .filter(|e| visibility::target_visible(&self.config, &e.target))
+            .map(|mut e| {
+                renumber_tab_suffix(&self.config, &mut e);
+                e
+            })
             .collect()
     }
 
@@ -668,6 +716,7 @@ impl App {
     /// Opens Settings, saying where a first save goes.
     fn open_settings(&mut self) {
         self.help = false;
+        self.recheck_config();
         let note = if self.config_broken {
             Some("avlt.toml has an error: changes apply now but are not saved".to_string())
         } else {
@@ -683,17 +732,41 @@ impl App {
         self.settings.open();
     }
 
+    /// Re-reads a broken `avlt.toml`: once it loads, its `[tui]` comes into force and
+    /// Settings may save again. Returns whether it is still broken.
+    fn recheck_config(&mut self) -> bool {
+        if !self.config_broken {
+            return false;
+        }
+        let Some(dir) = &self.config_dir else {
+            return true;
+        };
+        let Ok(loaded) = avlt_core::config::Config::load(dir) else {
+            return true;
+        };
+        self.config_broken = false;
+        self.settings.set_note(None);
+        self.apply_config(loaded.tui);
+        false
+    }
+
     /// Puts the edited settings in force and writes them to `avlt.toml`, unless it is
     /// unreadable (then it is left alone) or unwritable (then the change stays for this
-    /// session and a notice says so).
+    /// session and a notice says so). `cfg` is the in-force settings with the change.
     fn settings_changed(&mut self, cfg: TuiConfig) {
-        self.apply_config(cfg);
         if self.config_broken {
-            return self.post(Notice {
-                text: "avlt.toml has an error — fix it before changing settings".to_string(),
-                level: Some(Level::Bad),
-            });
+            let old = self.config.clone();
+            if self.recheck_config() {
+                // Still broken: the change applies for this session only.
+                self.apply_config(cfg);
+                return self.post_config_broken();
+            }
+            // Fixed on disk: the change goes on top of the file's settings.
+            let mut merged = self.config.clone();
+            merge_change(&old, &cfg, &mut merged);
+            return self.settings_changed(merged);
         }
+        self.apply_config(cfg);
         let Some(dir) = &self.config_dir else {
             return;
         };
@@ -708,11 +781,20 @@ impl App {
                 });
             }
             Ok(SaveOutcome::Updated) => {}
-            Err(e) => self.post(Notice {
+            Err(SaveError::Broken(_)) => self.post_config_broken(),
+            Err(SaveError::Other(e)) => self.post(Notice {
                 text: format!("Settings not saved: {e}"),
                 level: Some(Level::Bad),
             }),
         }
+    }
+
+    /// The red "fix avlt.toml" notice (Settings did not save).
+    fn post_config_broken(&mut self) {
+        self.post(Notice {
+            text: "avlt.toml has an error — fix it before changing settings".to_string(),
+            level: Some(Level::Bad),
+        });
     }
 
     /// A key for the active screen, with a [`Cx`].
@@ -742,6 +824,10 @@ impl App {
             // System's `a` opens the audio services; Home's Audio panel the outputs.
             let from = self.tab;
             self.set_tab(tab);
+            if self.tab != tab {
+                // Hidden: the notice says so, and the hidden screen stays as it was.
+                return;
+            }
             if tab == Tab::Audio {
                 self.audio.open(from == Tab::System);
             }
@@ -2352,6 +2438,24 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
             .find(|e| e.target == Target::Tab(Tab::Video))
             .unwrap();
         assert_eq!(video.detail, "Go to tab 5");
+        // Details that name a tab name its key now: System is 3, Tools 7.
+        let suffix = |tab: Tab| {
+            entries
+                .iter()
+                .filter(|e| visibility::target_tab(&e.target) == Some(tab))
+                .filter(|e| e.detail.contains("(tab "))
+                .map(|e| e.detail.clone())
+                .collect::<Vec<_>>()
+        };
+        let (sys, tools) = (suffix(Tab::System), suffix(Tab::Tools));
+        assert!(!sys.is_empty() && !tools.is_empty());
+        assert!(sys.iter().all(|d| d.ends_with(" (tab 3)")), "{sys:?}");
+        assert!(tools.iter().all(|d| d.ends_with(" (tab 7)")), "{tools:?}");
+        assert!(
+            entries
+                .iter()
+                .all(|e| e.detail.matches("(tab ").count() <= 1)
+        );
     }
 
     #[test]
@@ -2848,19 +2952,105 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         assert_eq!(a.current_notice().unwrap().level, Some(Level::Bad));
     }
 
+    const BROKEN: &str = "avlt.toml has an error — fix it before changing settings";
+
     #[test]
     fn settings_do_not_save_when_config_broken() {
         let (mut a, dir) = settings_app();
+        let path = dir.path().join("avlt.toml");
+        std::fs::write(&path, "iface = \n").unwrap();
         a.config_broken = true;
         a.handle(key(','));
         a.handle(key(' '));
         assert!(!a.config().home.network, "applied live");
-        assert!(!dir.path().join("avlt.toml").exists());
-        assert_eq!(
-            notice_text(&a),
-            "avlt.toml has an error — fix it before changing settings"
-        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "iface = \n");
+        assert_eq!(notice_text(&a), BROKEN);
         assert_eq!(a.current_notice().unwrap().level, Some(Level::Bad));
+    }
+
+    #[test]
+    fn settings_refuse_a_file_broken_mid_session() {
+        for text in ["iface = \n", "iface = 5\n", "[tui.tabs]\naudoi = false\n"] {
+            let (mut a, dir) = settings_app();
+            let path = dir.path().join("avlt.toml");
+            std::fs::write(&path, text).unwrap();
+            a.handle(key(','));
+            a.handle(key(' '));
+            assert_eq!(notice_text(&a), BROKEN, "{text}");
+            assert_eq!(a.current_notice().unwrap().level, Some(Level::Bad));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+            // Not latched: once fixed, the next change saves.
+            std::fs::write(&path, "# fixed\n").unwrap();
+            a.notice = None;
+            a.handle(key(' '));
+            assert_eq!(notice_text(&a), "", "{text}");
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert!(saved.contains("# fixed"), "{saved}");
+            assert!(
+                avlt_core::config::Config::load(dir.path())
+                    .unwrap()
+                    .tui
+                    .home
+                    .network
+            );
+        }
+    }
+
+    #[test]
+    fn settings_save_again_once_a_broken_file_is_fixed() {
+        let (mut a, dir) = settings_app();
+        let path = dir.path().join("avlt.toml");
+        std::fs::write(&path, "iface = \n").unwrap();
+        a.config_broken = true;
+        a.handle(key(','));
+        a.handle(key(' ')); // Network panel off: refused, applied live
+        assert_eq!(notice_text(&a), BROKEN);
+        // The user fixes the file; their own [tui] settings are in it.
+        let fixed = "# mine\n[tui]\nwatch = [\"10.9.9.9\"]\n\n[tui.tabs]\naudio = false # quiet\n";
+        std::fs::write(&path, fixed).unwrap();
+        a.notice = None;
+        a.handle(code(KeyCode::Down));
+        a.handle(key(' ')); // Latency panel off
+        assert_eq!(notice_text(&a), "");
+        assert!(!a.config_broken);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            saved.contains("# mine") && saved.contains("audio = false # quiet"),
+            "{saved}"
+        );
+        let cfg = avlt_core::config::Config::load(dir.path()).unwrap().tui;
+        assert_eq!(cfg.watch, Some(vec!["10.9.9.9".to_string()]));
+        assert!(!cfg.tabs.audio);
+        assert!(!cfg.home.latency, "the change is saved");
+        assert!(cfg.home.network, "the file's value, not the refused change");
+        assert_eq!(a.config(), &cfg);
+    }
+
+    #[test]
+    fn opening_settings_rechecks_a_broken_file() {
+        let (mut a, dir) = settings_app();
+        std::fs::write(dir.path().join("avlt.toml"), "[tui.tabs]\naudio = false\n").unwrap();
+        a.config_broken = true;
+        a.handle(key(','));
+        assert!(!a.config_broken);
+        assert!(!a.config().tabs.audio);
+        assert!(!draw(&mut a, 170, 48).contains("has an error"));
+    }
+
+    #[test]
+    fn hidden_tab_goto_leaves_its_screen_alone() {
+        let mut a = app();
+        let mut cfg = TuiConfig::default();
+        cfg.tabs.video = false;
+        a.apply_config(cfg.clone());
+        a.set_tab(Tab::System);
+        a.handle(key('m'));
+        assert_eq!(a.tab(), Tab::System);
+        assert!(!a.video().mode.is_open());
+        cfg.tabs.video = true;
+        a.apply_config(cfg);
+        a.set_tab(Tab::Video);
+        assert!(!a.video().mode.is_open());
     }
 
     #[test]

@@ -73,6 +73,12 @@ const LAT_TEXT_W: u16 = 32;
 /// Narrower than this a graph is left out.
 const MIN_GRAPH_W: u16 = 16;
 
+/// The hint under a panel whose tab has key `tab` (`4 detail`); none when the tab is
+/// hidden.
+fn detail(tab: Option<usize>) -> Option<String> {
+    tab.map(|n| format!("{n} detail"))
+}
+
 /// `label` right-aligned on the first row of `area`, over whatever is drawn there.
 fn corner_label(f: &mut Frame, area: Rect, label: String) {
     let w = u16::try_from(label.chars().count() + 1).unwrap_or(u16::MAX);
@@ -86,8 +92,20 @@ fn corner_label(f: &mut Frame, area: Rect, label: String) {
     );
 }
 
-pub fn network(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, marker: Marker) {
-    let inner = frame(f, area, panel("NETWORK", CYAN, Some("2 detail")), focus);
+pub fn network(
+    f: &mut Frame,
+    area: Rect,
+    feeds: &Feeds,
+    focus: bool,
+    marker: Marker,
+    tab: Option<usize>,
+) {
+    let inner = frame(
+        f,
+        area,
+        panel("NETWORK", CYAN, detail(tab).as_deref()),
+        focus,
+    );
     let Some(a) = feeds.adapter.ready() else {
         let line = slot_line(&feeds.adapter).unwrap_or_default();
         return f.render_widget(Paragraph::new(line), inner);
@@ -121,7 +139,7 @@ pub fn network(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, marker: Ma
             s(format!(" peak {}", rate_short(peak)), DIM),
         ])
     };
-    let lines = vec![
+    let mut lines = vec![
         kv("Adapter", NET_LABEL, vec![b(name, FG)]),
         kv(
             "Status",
@@ -152,6 +170,14 @@ pub fn network(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, marker: Ma
             tx_peak,
         ),
     ];
+    // Short: the spacer goes, then RX/TX move above IPv4.
+    if inner.height < 6 {
+        lines.remove(3);
+    }
+    if inner.height < 5 {
+        lines.swap(2, 3);
+        lines.swap(3, 4);
+    }
     let [txt, graph] = Layout::horizontal([
         Constraint::Length(NET_TEXT_W.min(inner.width)),
         Constraint::Fill(1),
@@ -307,11 +333,47 @@ pub fn latency(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, marker: Ma
             ],
             None => vec![s("min —  avg —  max —", DIM)],
         };
-        let mut head = vec![s("● ", dot), b(name, FG), s(format!("  {ms}"), c)];
+        let mut head = vec![s("● ", dot), b(name.clone(), FG), s(format!("  {ms}"), c)];
         let mut addr = vec![s(format!("  {ip}"), DIM)];
+        // Spans that fit in `w` columns after `line`.
+        let fits = |line: &[Span], more: &[Span], w: u16| {
+            Line::from(line.to_vec()).width() + Line::from(more.to_vec()).width() <= usize::from(w)
+        };
+        let mut gap_loss = vec![s("  ", DIM)];
+        gap_loss.extend(loss_spans.clone());
+        if row_h == 1 {
+            // One line, no graph: name (cut to fit), ms, min avg max, loss if room.
+            let mut rest = vec![s(format!("  {ms}  "), c)];
+            match stats {
+                Some(st) => rest.extend([
+                    s("min ", DIM),
+                    s(ms_short(st.min), FG),
+                    s(" avg ", DIM),
+                    s(ms_short(st.avg), FG),
+                    s(" max ", DIM),
+                    s(ms_short(st.max), level_color(latency_level(st.max))),
+                ]),
+                None => rest.push(s("min — avg — max —", DIM)),
+            }
+            let room = usize::from(r.width)
+                .saturating_sub(Line::from(rest.clone()).width() + 2)
+                .max(6);
+            let mut line = vec![
+                s("● ", dot),
+                b(name.chars().take(room).collect::<String>(), FG),
+            ];
+            line.extend(rest);
+            if fits(&line, &gap_loss, r.width) {
+                line.extend(gap_loss);
+            }
+            f.render_widget(Paragraph::new(Line::from(line)), *r);
+            continue;
+        }
         let text = match row_h {
-            1 => vec![Line::from(std::mem::take(&mut head))],
             2 => {
+                if fits(&head, &gap_loss, LAT_TEXT_W.min(r.width)) {
+                    head.extend(gap_loss);
+                }
                 let mut l2 = vec![s("  ", DIM)];
                 l2.extend(stat_spans);
                 vec![Line::from(std::mem::take(&mut head)), Line::from(l2)]
@@ -382,8 +444,13 @@ fn meter(label: &str, pct: Option<f64>, color: Color, width: u16, detail: String
     Line::from(spans)
 }
 
-pub fn system(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
-    let inner = frame(f, area, panel("SYSTEM", BLUE, Some("4 detail")), focus);
+pub fn system(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, tab: Option<usize>) {
+    let inner = frame(
+        f,
+        area,
+        panel("SYSTEM", BLUE, detail(tab).as_deref()),
+        focus,
+    );
     let Some(t) = feeds.telemetry.ready() else {
         let line = slot_line(&feeds.telemetry).unwrap_or_default();
         return f.render_widget(Paragraph::new(line), inner);
@@ -448,8 +515,13 @@ pub fn system(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-pub fn audio(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
-    let inner = frame(f, area, panel("AUDIO", MAGENTA, Some("5 detail")), focus);
+pub fn audio(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, tab: Option<usize>) {
+    let inner = frame(
+        f,
+        area,
+        panel("AUDIO", MAGENTA, detail(tab).as_deref()),
+        focus,
+    );
     let mut lines = Vec::new();
     match &feeds.audio {
         Slot::Ready(a) => {
@@ -516,8 +588,13 @@ pub fn audio(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-pub fn video(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
-    let inner = frame(f, area, panel("VIDEO", AMBER, Some("6 detail")), focus);
+pub fn video(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, tab: Option<usize>) {
+    let inner = frame(
+        f,
+        area,
+        panel("VIDEO", AMBER, detail(tab).as_deref()),
+        focus,
+    );
     let mut lines = vec![Line::from(s("OUTPUTS", DIM))];
     match &feeds.displays {
         Slot::Ready(ds) if ds.is_empty() => lines.push(dim_line("No displays")),
@@ -576,8 +653,8 @@ pub fn video(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
     f.render_widget(Paragraph::new(lines), inner);
 }
 
-pub fn edid(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool) {
-    let inner = frame(f, area, panel("EDID", AMBER, Some("7 detail")), focus);
+pub fn edid(f: &mut Frame, area: Rect, feeds: &Feeds, focus: bool, tab: Option<usize>) {
+    let inner = frame(f, area, panel("EDID", AMBER, detail(tab).as_deref()), focus);
     let summaries = match &feeds.edid {
         Slot::Ready(v) => v,
         other => {
