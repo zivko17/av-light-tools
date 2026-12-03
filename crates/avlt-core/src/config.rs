@@ -465,6 +465,36 @@ gateway = "10.0.0.1"
     }
 
     #[test]
+    fn example_config_tui_section_parses() {
+        let example = include_str!("../../../avlt.example.toml");
+        let start = example
+            .find("# [tui]")
+            .expect("example has a [tui] section");
+        let tui = &example[start..];
+        let live = |line: &str| -> Option<String> {
+            let body = line.strip_prefix("# ")?;
+            let key = body.split(" = ").next().unwrap_or("");
+            let is_key = !key.is_empty()
+                && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && body.contains(" = ");
+            (body.starts_with('[') || is_key).then(|| body.to_string())
+        };
+        let uncommented: String = tui
+            .lines()
+            .map(|l| live(l).unwrap_or_else(|| l.to_string()) + "\n")
+            .collect();
+        let cfg: Config = toml::from_str(&uncommented).expect("uncommented [tui] parses");
+        assert_eq!(cfg.tui.watch.as_deref().map(<[String]>::len), Some(2));
+        assert_eq!(cfg.tui.graphs, Some(GraphStyle::Braille));
+        // The documented defaults match the real ones (except `watch`/`graphs`).
+        assert_eq!(cfg.tui.home, HomePanels::default());
+        assert_eq!(cfg.tui.tabs, TabSet::default());
+        assert_eq!(cfg.tui.tools, ToolSet::default());
+        // The whole file stays valid with the [tui] part commented out.
+        toml::from_str::<Config>(example).expect("example parses as shipped");
+    }
+
+    #[test]
     fn tui_tables_parse_and_reject_typos() {
         let c: Config =
             toml::from_str("[tui.tabs]\naudio = false\n[tui.tools]\nndi = true\n").unwrap();

@@ -1461,7 +1461,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         out
     }
 
-    /// Writes `home|network|scan|system|audio|video|edid|tools.html` (170x48, sample data) into `$AVLT_SHOT_DIR`; a
+    /// Writes `home|network|scan|system|audio|video|edid|tools|settings.html` (170x48, sample data) into `$AVLT_SHOT_DIR`; a
     /// Playwright script turns them into `docs/tui/*.png`.
     #[test]
     #[ignore = "AVLT_SHOT_DIR=/some/dir cargo test -p avlt export_readme_screenshots -- --ignored"]
@@ -1471,7 +1471,7 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
         let feeds = crate::tui::screens::sample::feeds();
         let cfg = TuiConfig {
             graphs: Some(avlt_core::config::GraphStyle::Braille),
-            ..TuiConfig::default()
+            ..crate::tui::test_util::all_on()
         };
         let mut a = App::with_feeds(runner, cfg, false, feeds);
         *a.scan_state_mut() = crate::tui::screens::sample::scan_state();
@@ -1514,6 +1514,12 @@ body{{margin:0;background:#1b1f27;padding:28px;font-family:Inter,sans-serif}}\n\
             &mut Vec::new(),
         );
         shot(&mut a, "tools");
+        // Leave the calculator form (a focused field would type the `,`), then open Settings.
+        a.handle(code(KeyCode::Esc));
+        a.handle(key(','));
+        a.handle(code(KeyCode::Right));
+        a.handle(code(KeyCode::Right));
+        shot(&mut a, "settings");
     }
 
     #[test]

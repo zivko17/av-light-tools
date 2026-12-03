@@ -78,7 +78,7 @@ full layout from 140 columns, and is best maximized (the screenshots are
 read-only, protected processes can never be closed from it, and the terminal is
 always restored on exit.
 
-**Home**: network, pings, traffic, system, audio, displays and NDI at a glance.
+**Home**: monitoring only, with no actions. Network, latency (min / avg / max / loss per target), system, audio, video (displays and NDI), traffic and EDID at a glance. Network, Latency and Traffic are line graphs over the last 5 minutes, with scales that round up in 1-2-5 steps. The panels reflow to fill the screen, and you can hide any of them in Settings.
 
 ![Home](docs/tui/home.png)
 
@@ -106,9 +106,15 @@ always restored on exit.
 
 ![EDID](docs/tui/edid.png)
 
-**Tools**: the 14 calculators with live results, media jobs (FFmpeg), NDI tools and the utilities (backup, search, weather, timer). Shown: the LED wall calculator.
+**Tools**: the 14 calculators with live results, media jobs (FFmpeg), NDI tools and the utilities (backup, search, weather, timer). Shown: the LED wall calculator with every tool enabled.
 
 ![Tools](docs/tui/tools.png)
+
+The 14 calculators and NDI are **off by default** (the `avlt calc` and `avlt ndi` commands always work). Turn them on in Settings, Tools section, or in the `[tui.tools]` table of `avlt.toml`. While NDI is off, avlt does not poll NDI at all, and its panel on Home and its pane on Video are hidden.
+
+**Settings**: press `,` (or `Ctrl+P` and pick Settings) from any screen. Sections: Home panels, Tabs, Tools, Latency targets and Appearance (graph style). `Space` toggles, `Tab` / `Shift+Tab` changes section, `Esc` closes. Changes apply at once and are saved to `avlt.toml`; if there is none yet, the first change creates it next to `avlt.exe` (which turns on portable mode, see below). Settings only affect the terminal UI, never the CLI commands. The Home tab and Settings can never be hidden; if you hide a tab, `,` brings it back.
+
+![Settings](docs/tui/settings.png)
 
 Global keys (each screen lists its own in the footer):
 
@@ -116,6 +122,7 @@ Global keys (each screen lists its own in the footer):
 |-----|--------|
 | `1`-`8` | Switch tab (or click its name) |
 | `Ctrl+P`, `:` | Command palette: jump to a tab, host, display or command |
+| `,` | Settings (not while a text field has focus) |
 | `?` | Help for the current screen |
 | `r` | Refresh live data |
 | `q` | Quit (asks first while jobs are running) |
@@ -136,17 +143,32 @@ Main keys of the screens (the footer always shows the ones that apply):
 In a form field, letters are text: `q` types a `q`. `Esc` leaves the field, and
 `Ctrl+C` always quits.
 
-Settings go in an optional `[tui]` table of `avlt.toml`:
+The Settings screen writes these optional tables of `avlt.toml` (you can also edit them by hand; every key is optional and missing keys use the defaults):
 
 | Key | Meaning |
 |-----|---------|
 | `watch` | Extra latency targets shown on Home after the gateway, e.g. `["192.168.1.20", "1.1.1.1"]` (default: gateway + `1.1.1.1`) |
-| `graphs` | `"braille"` or `"block"`. Default: braille in Windows Terminal, block elsewhere |
+| `graphs` | Graph style: `"braille"` or `"block"`. Default: braille in Windows Terminal, block elsewhere |
+
+`watch = []` pings the gateway only. Other tables, all with boolean switches:
+
+| Table | Keys (default) |
+|-------|----------------|
+| `[tui.home]` | `network`, `latency`, `system`, `audio`, `video`, `traffic`, `edid` (all `true`) |
+| `[tui.tabs]` | `network`, `scan`, `system`, `audio`, `video`, `edid`, `tools` (all `true`) |
+| `[tui.tools]` | the 14 calculators `subnet`, `screen`, `ledwall`, `bitrate`, `avoip`, `projector`, `pixelpitch`, `brightness`, `viewangle`, `camera`, `audiobw`, `speaker`, `cable`, `dsp` (`false`); `ndi` (`false`); `media`, `backup`, `search`, `weather`, `timer` (`true`) |
+
+```toml
+[tui.tools]
+ledwall = true
+subnet = true
+ndi = true
+```
 
 On the classic Windows 10 console (conhost) braille glyphs are often missing, so
 the graphs use block characters there; set `graphs` to force one style.
 
-> **Older `avlt.exe` versions reject an `avlt.toml` that has a `[tui]` table**
+> **Older `avlt.exe` versions reject an `avlt.toml` that has a `[tui]` table (or any `[tui.*]` table)**
 > (unknown field). If you share one `avlt.toml` between several copies of
 > avlt, update them all, or keep `[tui]` out of the old ones.
 

@@ -1,6 +1,6 @@
 # avlt TUI: Settings screen, monitoring-only Home, line graphs
 
-Estado: diseño aprobado en conversación (pendiente de revisión del documento).
+Estado: implementado.
 Rama: `claude/vigilant-galileo-duu4jy` (PR zivko17/av-light-tools#3).
 Builds on: `2026-11-29-avlt-tui-design.md` (phases 1–2 done).
 

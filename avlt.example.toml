@@ -35,8 +35,55 @@
 # [ip_profiles."stage"]
 # address = "10.10.0.50/16"
 
-# Terminal UI settings.
+# Terminal UI settings. Press `,` in the TUI (or Ctrl+P -> Settings) to change
+# them there; the screen writes these tables for you. By default every Home
+# panel and tab is on, the 14 calculators and NDI are off, and media, backup,
+# search, weather and timer are on.
 #
 # [tui]
-# watch = ["192.168.1.20", "1.1.1.1"]   # latency targets on Home, pinged after the gateway (default: gateway + 1.1.1.1)
-# graphs = "braille"                   # or "block"; default: braille in Windows Terminal, block elsewhere
+# watch = ["192.168.1.20", "1.1.1.1"]   # latency targets on Home, pinged after the gateway
+#                                       # not set: gateway + 1.1.1.1; watch = []: gateway only
+# graphs = "braille"                    # or "block"; default: braille in Windows Terminal, block elsewhere
+#
+# Panels of the Home screen (monitoring only). Default: all true.
+# [tui.home]
+# network = true
+# latency = true
+# system = true
+# audio = true
+# video = true
+# traffic = true
+# edid = true
+#
+# Tabs. Default: all true. Home and Settings can never be hidden.
+# [tui.tabs]
+# network = true
+# scan = true
+# system = true
+# audio = true
+# video = true
+# edid = true
+# tools = true
+#
+# Tools of the Tools tab. Default: the 14 calculators and ndi false, the rest true.
+# [tui.tools]
+# subnet = false
+# screen = false
+# ledwall = false
+# bitrate = false
+# avoip = false
+# projector = false
+# pixelpitch = false
+# brightness = false
+# viewangle = false
+# camera = false
+# audiobw = false
+# speaker = false
+# cable = false
+# dsp = false
+# ndi = false
+# media = true
+# backup = true
+# search = true
+# weather = true
+# timer = true
