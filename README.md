@@ -200,6 +200,22 @@ command and exits with code 3.
 | Ookla Speedtest CLI | `avlt net speedtest` | `winget install Ookla.Speedtest.CLI` |
 | NDI Tools | `avlt ndi ...` | <https://ndi.video/tools/> |
 
+### PowerShell profile (optional)
+
+[`profile/avlt-profile.ps1`](profile/avlt-profile.ps1) puts `avlt.exe` on PATH,
+brings back the old command names (`scan`, `netinfo`, `calc-subnet`, `edid-list`,
+`mp3`, `setip`...) as wrappers around `avlt`, and adds Tab completion for groups,
+subcommands and presets. Add one line to your profile:
+
+```powershell
+Add-Content $PROFILE '. "$HOME\av-light-tools\profile\avlt-profile.ps1"'
+```
+
+It looks for the exe in `$env:AVLT_EXE`, PATH, `~\bin`, `~\Tools\avlt`,
+`%LOCALAPPDATA%\Programs\avlt` and `~\Downloads`. `avlt-help` lists the shortcuts.
+If the legacy loader block (`# >>> AV Light Tools >>>`) is still in your profile,
+remove it, or load this file after it.
+
 ### Old command to `avlt`
 
 | PowerShell (legacy) | avlt |
