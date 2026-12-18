@@ -6,6 +6,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::{Error, Result};
 use crate::sys::model::{BackupReport, CleanStats, SearchHit};
@@ -388,6 +389,18 @@ pub fn like_match(pattern: &str, text: &str) -> bool {
 /// Files and folders under `root` whose name is like `*<pattern>*` (Search.ps1),
 /// sorted by path. Unreadable folders are skipped; links are not followed.
 pub fn search(root: &Path, pattern: &str) -> Result<Vec<SearchHit>> {
+    search_cancellable(root, pattern, &AtomicBool::new(false))
+}
+
+/// [`search`] that stops (with an error, and no hits) as soon as `cancel` is set; it
+/// is checked before each folder and each entry, so a walk of a whole drive stops at
+/// once.
+pub fn search_cancellable(
+    root: &Path,
+    pattern: &str,
+    cancel: &AtomicBool,
+) -> Result<Vec<SearchHit>> {
+    let cancelled = || cancel.load(Ordering::Relaxed);
     let pattern = pattern.trim();
     if pattern.is_empty() {
         return Err(Error::InvalidInput("search pattern is empty".into()));
@@ -402,10 +415,16 @@ pub fn search(root: &Path, pattern: &str) -> Result<Vec<SearchHit>> {
     let mut hits = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        if cancelled() {
+            return Err(Error::Other("cancelled".into()));
+        }
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
         for entry in entries.flatten() {
+            if cancelled() {
+                return Err(Error::Other("cancelled".into()));
+            }
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
@@ -438,6 +457,25 @@ fn unix_seconds(t: std::time::SystemTime) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_stops_when_cancelled() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..50 {
+            write(&tmp.path().join(format!("d{i}/match_{i}.txt")), 1);
+        }
+        let started = std::time::Instant::now();
+        let r = search_cancellable(tmp.path(), "match", &AtomicBool::new(true));
+        assert!(
+            matches!(&r, Err(Error::Other(m)) if m == "cancelled"),
+            "{r:?}"
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        // Not set: the same as `search`.
+        let all = search_cancellable(tmp.path(), "match", &AtomicBool::new(false)).unwrap();
+        assert_eq!(all.len(), 50);
+        assert_eq!(all, search(tmp.path(), "match").unwrap());
+    }
 
     fn write(path: &Path, len: usize) {
         if let Some(parent) = path.parent() {

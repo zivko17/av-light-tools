@@ -1,4 +1,4 @@
-//! Results of the system tools. Serializable for `--json`; presented by the CLI and GUI.
+//! Results of the system tools. Serializable for `--json`; presented by the CLI and TUI.
 //!
 //! The fields are the ones the original scripts show (SysInfo.ps1, Tele.ps1, Top.ps1,
 //! KillP.ps1, USB.ps1, Disks.ps1, Monitors.ps1, Battery.ps1, Startup.ps1, Audio.ps1,
@@ -96,6 +96,9 @@ pub struct Telemetry {
     /// Local time of the sample, `HH:mm:ss`.
     pub time: String,
     pub cpu_pct: f64,
+    /// Load 0-100 of each logical CPU, in `sysinfo` order; empty when unavailable.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cpu_per_core: Vec<f64>,
     pub ram_used_bytes: u64,
     pub ram_total_bytes: u64,
     pub ram_pct: f64,
@@ -231,6 +234,33 @@ pub struct DisplayMode {
     pub refresh_hz: u32,
 }
 
+/// Physical connector of a display output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Connector {
+    Hdmi,
+    DisplayPort,
+    Dvi,
+    Vga,
+    Internal,
+    Usb,
+    Other,
+}
+
+impl Connector {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hdmi => "HDMI",
+            Self::DisplayPort => "DP",
+            Self::Dvi => "DVI",
+            Self::Vga => "VGA",
+            Self::Internal => "Internal",
+            Self::Usb => "USB",
+            Self::Other => "Other",
+        }
+    }
+}
+
 /// A display adapter output that `sys monitors-arrange` can change.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Display {
@@ -244,6 +274,9 @@ pub struct Display {
     pub current: Option<DisplayMode>,
     /// Modes the driver offers at the current colour depth.
     pub modes: Vec<DisplayMode>,
+    /// Connector type, when Windows reports it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub connector: Option<Connector>,
 }
 
 /// `sys monitors-arrange` result.
@@ -289,13 +322,30 @@ pub enum AudioFlow {
 }
 
 /// An active audio endpoint (Audio.ps1).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AudioDevice {
     pub name: String,
     pub flow: AudioFlow,
     /// Default device of its direction (console role).
     pub default: bool,
     pub id: String,
+    /// Shared-mode engine format of the device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub format: Option<AudioFormat>,
+    /// Master volume of this device, percent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_pct: Option<f64>,
+    /// Mute state of this device.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+}
+
+/// Engine format of an audio endpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AudioFormat {
+    pub sample_rate_hz: u32,
+    pub bits: u16,
+    pub channels: u16,
 }
 
 /// `sys audio` result.
@@ -433,6 +483,58 @@ pub struct SearchHit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn audio_device_json_omits_missing_fields() {
+        let mut d = AudioDevice {
+            name: "Out".into(),
+            flow: AudioFlow::Playback,
+            default: true,
+            id: "x".into(),
+            format: None,
+            volume_pct: None,
+            muted: None,
+        };
+        let v = serde_json::to_value(&d).unwrap();
+        let mut keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(keys, ["default", "flow", "id", "name"]);
+        d.format = Some(AudioFormat {
+            sample_rate_hz: 48000,
+            bits: 24,
+            channels: 2,
+        });
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["format"]["sample_rate_hz"], 48000);
+        assert_eq!(v["format"]["bits"], 24);
+        assert_eq!(v["format"]["channels"], 2);
+    }
+
+    fn sample_telemetry(cpu_per_core: Vec<f64>) -> Telemetry {
+        Telemetry {
+            time: "12:00:00".into(),
+            cpu_pct: 1.0,
+            cpu_per_core,
+            ram_used_bytes: 1,
+            ram_total_bytes: 2,
+            ram_pct: 50.0,
+            gpu_pct: None,
+            disk_used_bytes: 1,
+            disk_total_bytes: 2,
+            disk_pct: 50.0,
+            net_adapter: None,
+            net_down_bytes_per_s: 0.0,
+            net_up_bytes_per_s: 0.0,
+        }
+    }
+
+    #[test]
+    fn telemetry_json_omits_empty_cores() {
+        let empty = serde_json::to_value(sample_telemetry(vec![])).unwrap();
+        assert!(empty.get("cpu_per_core").is_none());
+        let some = serde_json::to_value(sample_telemetry(vec![10.0, 20.0])).unwrap();
+        assert_eq!(some["cpu_per_core"], serde_json::json!([10.0, 20.0]));
+    }
 
     #[test]
     fn clean_status_follows_cleanup_ps1() {

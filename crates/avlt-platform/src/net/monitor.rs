@@ -1,5 +1,5 @@
 //! The live monitors' sampling steps (`net pingmulti`, `net speed`), shared by the CLI
-//! loop and the GUI: one call = one sample.
+//! loop and the TUI: one call = one sample.
 
 use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};

@@ -52,3 +52,5 @@ jobs:
             dist/avlt.exe
             dist/avlt.exe.sha256
           generate_release_notes: true
+          # Tags with a pre-release suffix (v0.2.0-beta.1) never become "Latest".
+          prerelease: ${{ contains(github.ref_name, '-') }}

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/avlt-core", "crates/avlt-platform", "crates/avlt"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0-beta.1"
 edition = "2024"
 license = "Apache-2.0"
 
@@ -14,9 +14,9 @@ clap = { version = "4.6.9", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 toml = "1.2.2"
+toml_edit = "0.25"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
-eframe = "0.37.0"
 windows = { version = "0.62.2", features = ["Win32_Foundation"] }
 wmi = "0.18.4"
 winreg = "0.56.0"
@@ -26,6 +26,8 @@ ureq = { version = "3.5.2", default-features = false, features = ["native-tls"] 
 tempfile = "3.27.0"
 # Local time for timestamps (backup folder names, sample times); already in the tree via wmi.
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+# Terminal UI; its crossterm re-export (`ratatui::crossterm`) drives the terminal.
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
 
 [profile.release]
 opt-level = "z"

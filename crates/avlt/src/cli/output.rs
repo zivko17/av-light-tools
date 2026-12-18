@@ -9,6 +9,7 @@
 
 use std::io::{self, IsTerminal, Write};
 
+use avlt_core::edid::text::FIELD_WIDTH;
 use serde::Serialize;
 
 const RESET: &str = "\x1b[0m";
@@ -121,7 +122,9 @@ impl Out {
         };
         let line = match kind {
             Kind::Title => paint(BOLD_CYAN, s),
-            Kind::Field(label) => format!("  {} {s}", paint(DIM, &format!("{label:<18}"))),
+            Kind::Field(label) => {
+                format!("  {} {s}", paint(DIM, &format!("{label:<FIELD_WIDTH$}")))
+            }
             Kind::Ok => paint(GREEN, s),
             Kind::Warn => paint(YELLOW, &format!("warning: {s}")),
             Kind::Err => paint(RED, &format!("error: {s}")),
@@ -188,7 +191,10 @@ mod tests {
         );
         assert_eq!(
             line(&PLAIN, Kind::Field("Mask"), "255.255.255.0"),
-            Some((Stream::Stdout, format!("  {:<18} 255.255.255.0", "Mask")))
+            Some((
+                Stream::Stdout,
+                format!("  {:<FIELD_WIDTH$} 255.255.255.0", "Mask")
+            ))
         );
     }
 

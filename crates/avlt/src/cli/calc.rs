@@ -414,7 +414,7 @@ pub fn run(cmd: CalcCmd, out: &Out) -> Result<()> {
 // ---- presentation helpers ----
 
 /// Formats `v` with `decimals` places and thousands separators (like PowerShell's `{0:N2}`).
-fn n(v: f64, decimals: usize) -> String {
+pub(crate) fn n(v: f64, decimals: usize) -> String {
     let s = format!("{v:.decimals$}");
     let (int_part, frac) = match s.split_once('.') {
         Some((i, f)) => (i, Some(f)),

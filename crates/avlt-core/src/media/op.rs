@@ -1,4 +1,4 @@
-//! What one `media` operation does with each input file, shared by the CLI and the GUI:
+//! What one `media` operation does with each input file, shared by the CLI and the TUI:
 //! its name, heading, output file name and ffmpeg arguments.
 
 use std::path::{Path, PathBuf};

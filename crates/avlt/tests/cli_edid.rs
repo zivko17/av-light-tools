@@ -254,3 +254,44 @@ fn dump_positional_dir_and_out_conflict() {
     ]);
     assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
 }
+
+/// `edid info` text for `file`, byte for byte (piped, so uncoloured).
+fn info_text(file: &Path) -> String {
+    let o = avlt(&["edid", "info", s(file)]);
+    assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
+    stdout(&o)
+}
+
+/// A golden file, with line endings as the binary writes them (`\n`) even when git
+/// checked it out with CRLF.
+fn golden(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+#[test]
+fn info_text_matches_golden_output() {
+    assert_eq!(
+        info_text(&fixture("synthetic_base.bin")),
+        golden(include_str!("golden/edid_info_synthetic_base.txt"))
+    );
+    assert_eq!(
+        info_text(&fixture("synthetic_cta.bin")),
+        golden(include_str!("golden/edid_info_synthetic_cta.txt"))
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        info_text(&corrupt_copy(dir.path())),
+        golden(include_str!("golden/edid_info_corrupt.txt"))
+    );
+    let short = dir.path().join("short.bin");
+    std::fs::write(
+        &short,
+        &std::fs::read(fixture("synthetic_base.bin")).unwrap()[..100],
+    )
+    .unwrap();
+    assert_eq!(
+        info_text(&short),
+        golden(include_str!("golden/edid_info_short.txt"))
+    );
+}

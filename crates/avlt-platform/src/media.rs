@@ -1,4 +1,4 @@
-//! Running ffmpeg / ffprobe for the `media` operations (shared by the CLI and the GUI).
+//! Running ffmpeg / ffprobe for the `media` operations (shared by the CLI and the TUI).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};

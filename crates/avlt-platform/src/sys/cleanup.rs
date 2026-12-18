@@ -86,7 +86,7 @@ pub fn cleanup() -> Result<CleanupReport> {
     cleanup_cancellable(&AtomicBool::new(false))
 }
 
-/// [`cleanup`] that stops between targets once `cancel` is set (the GUI's Cancel);
+/// [`cleanup`] that stops between targets once `cancel` is set (the TUI's Cancel);
 /// the Recycle Bin is then left alone. What was deleted before stays deleted.
 pub fn cleanup_cancellable(cancel: &AtomicBool) -> Result<CleanupReport> {
     if !cfg!(windows) {

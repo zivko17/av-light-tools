@@ -15,18 +15,22 @@ pub fn audio_devices() -> Result<AudioReport> {
 
 #[cfg(windows)]
 mod imp {
-    use avlt_core::sys::model::{AudioDevice, AudioFlow, AudioReport};
+    use avlt_core::sys::audio_format::parse_wave_format;
+    use avlt_core::sys::model::{AudioDevice, AudioFlow, AudioFormat, AudioReport};
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
     use windows::Win32::Media::Audio::{
         DEVICE_STATE_ACTIVE, EDataFlow, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator,
-        eCapture, eConsole, eRender,
+        PKEY_AudioEngine_DeviceFormat, eCapture, eConsole, eRender,
     };
     use windows::Win32::System::Com::StructuredStorage::{PropVariantClear, PropVariantToBSTR};
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
         CoUninitialize, STGM_READ,
     };
+
+    use windows::Win32::System::Variant::VT_BLOB;
+    use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 
     use crate::{Error, Result};
 
@@ -45,14 +49,50 @@ mod imp {
         }
     }
 
-    fn friendly_name(dev: &IMMDevice) -> Option<String> {
+    fn friendly_name(store: &IPropertyStore) -> Option<String> {
         // SAFETY: the PROPVARIANT returned by GetValue is owned here and cleared once.
         unsafe {
-            let store = dev.OpenPropertyStore(STGM_READ).ok()?;
             let mut pv = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
             let name = PropVariantToBSTR(&pv).ok().map(|b| b.to_string());
             let _ = PropVariantClear(&mut pv);
             name
+        }
+    }
+
+    /// Shared-mode engine format from the endpoint's `PKEY_AudioEngine_DeviceFormat`
+    /// (a VT_BLOB holding a WAVEFORMATEX).
+    fn device_format(store: &IPropertyStore) -> Option<AudioFormat> {
+        // SAFETY: the PROPVARIANT from GetValue is owned here and cleared exactly once.
+        // For VT_BLOB, `pBlobData` is valid for `cbSize` bytes until PropVariantClear, and
+        // the bytes are copied into an owned Vec before that call.
+        unsafe {
+            let mut pv = store.GetValue(&PKEY_AudioEngine_DeviceFormat).ok()?;
+            let inner = &pv.Anonymous.Anonymous;
+            let bytes = if inner.vt == VT_BLOB {
+                let blob = inner.Anonymous.blob;
+                (!blob.pBlobData.is_null() && blob.cbSize > 0).then(|| {
+                    std::slice::from_raw_parts(blob.pBlobData, blob.cbSize as usize).to_vec()
+                })
+            } else {
+                None
+            };
+            let _ = PropVariantClear(&mut pv);
+            parse_wave_format(&bytes?)
+        }
+    }
+
+    fn endpoint_volume(dev: &IMMDevice) -> (Option<f64>, Option<bool>) {
+        // SAFETY: COM calls on a live endpoint; the interface is released on drop.
+        unsafe {
+            let Ok(v) = dev.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None) else {
+                return (None, None);
+            };
+            (
+                v.GetMasterVolumeLevelScalar()
+                    .ok()
+                    .map(|s| (f64::from(s) * 100.0).round()),
+                v.GetMute().ok().map(|b| b.as_bool()),
+            )
         }
     }
 
@@ -77,11 +117,19 @@ mod imp {
                     continue;
                 };
                 let id = device_id(&dev).unwrap_or_default();
+                let store = dev.OpenPropertyStore(STGM_READ).ok();
+                let (volume_pct, muted) = endpoint_volume(&dev);
                 out.push(AudioDevice {
-                    name: friendly_name(&dev).unwrap_or_else(|| "(unnamed device)".into()),
+                    name: store
+                        .as_ref()
+                        .and_then(friendly_name)
+                        .unwrap_or_else(|| "(unnamed device)".into()),
                     flow,
                     default: default_id.as_deref() == Some(id.as_str()),
                     id,
+                    format: store.as_ref().and_then(device_format),
+                    volume_pct,
+                    muted,
                 });
             }
             Ok(out)

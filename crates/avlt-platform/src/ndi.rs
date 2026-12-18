@@ -2,7 +2,7 @@
 //! Manager configuration. Port of `NDITools.ps1` (`Resolve-NDIBase`, `Invoke-NDILaunch`,
 //! `Test-NDINetwork`, `Get-NDIServices`, `Get-NDIConfig`) and `AVToolbox/NdiTools.cs`.
 //!
-//! The interactive `ndi` menu is not ported; the GUI covers it.
+//! The interactive `ndi` menu is not ported; the terminal UI covers it (Video tab).
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;

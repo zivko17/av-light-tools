@@ -58,8 +58,11 @@ pub enum Command {
     /// Utilities
     #[command(subcommand)]
     Util(util::UtilCmd),
-    /// Open the graphical interface
+    /// Opens the terminal UI (the graphical interface was removed)
+    #[command(hide = true)]
     Gui,
+    /// Open the terminal interface
+    Tui,
 }
 
 /// Dispatches a parsed command to its group.
@@ -72,7 +75,7 @@ pub fn run(command: Command, out: &Out) -> Result<()> {
         Command::Media(cmd) => media::run(cmd, out),
         Command::Ndi(cmd) => ndi::run(cmd, out),
         Command::Util(cmd) => util::run(cmd, out),
-        Command::Gui => crate::gui::run(),
+        Command::Gui | Command::Tui => crate::tui::run(),
     }
 }
 

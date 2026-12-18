@@ -1,5 +1,6 @@
 //! System tools: models and the pure logic behind `avlt sys` / `avlt util`.
 
+pub mod audio_format;
 pub mod display;
 pub mod duration;
 pub mod format;

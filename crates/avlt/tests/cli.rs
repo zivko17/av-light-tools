@@ -25,9 +25,14 @@ fn help_lists_all_groups() {
     let o = avlt(&["--help"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     let out = stdout(&o);
-    for group in ["calc", "edid", "net", "sys", "media", "ndi", "util", "gui"] {
+    for group in ["calc", "edid", "net", "sys", "media", "ndi", "util", "tui"] {
         assert!(out.contains(group), "help is missing '{group}':\n{out}");
     }
+    // `gui` is a hidden alias of `tui`: it still works but is not listed.
+    assert!(
+        !out.lines().any(|l| l.trim_start().starts_with("gui ")),
+        "help lists the hidden 'gui':\n{out}"
+    );
     assert!(out.contains("--json"), "help is missing --json:\n{out}");
 }
 
@@ -76,11 +81,11 @@ fn json_flag_is_global() {
 }
 
 #[test]
-fn gui_has_help() {
-    // `avlt gui` itself opens a window, which a test cannot close; its help must work.
+fn gui_alias_is_hidden_and_opens_tui() {
+    // `avlt gui` itself opens the terminal UI, which a test cannot drive; its help must work.
     let o = avlt(&["gui", "--help"]);
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
-    assert!(stdout(&o).contains("graphical interface"), "{}", stdout(&o));
+    assert!(stdout(&o).contains("terminal UI"), "{}", stdout(&o));
 }
 
 #[test]

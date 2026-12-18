@@ -1,0 +1,61 @@
+=== EDID - SYNTHETIC_CTA.BIN ===
+--- Identity ---
+  Manufacturer:      DEL  (Dell)
+  Model name:        DELL TEST
+  Product code:      0xA0B1  (41137)
+  Serial number:     12345678
+  Serial (text):     ABC123
+  Manufactured:      week 10 / 2020
+  EDID version:      1.4
+  Blocks:            2  (base + 1 extension)
+
+--- Display parameters ---
+  Input:             Digital, DisplayPort, 8 bpc
+  Screen size:       53 x 30 cm   (24")
+  Gamma:             2.2
+  Colour formats:    RGB 4:4:4 + YCrCb 4:4:4
+  Features:          preferred timing is native
+
+--- Preferred timing (base block) ---
+    1920x1080p @ 60 Hz      pixel clock 148.5 MHz
+    H:  1920 active  280 blank   front   88  sync   44  (+)
+    V:  1080 active   45 blank   front    4  sync    5  (+)
+    Image size: 527 x 296 mm
+
+--- Range limits ---
+    V: 56-76 Hz    H: 30-83 kHz    Max pixel clock: 170 MHz
+
+--- Established / standard timings ---
+    640x480@60, 800x600@60, 1024x768@60
+    1920x1080@60 (16:9)
+
+--- CTA-861 extension (block 1, rev 3) ---
+  Basic audio:       yes
+  YCbCr:             4:4:4 yes   4:2:2 yes
+  Underscan IT:      yes
+  Quant. range:      RGB selectable: yes   YCC selectable: yes
+    Video (SVDs, * = native):
+      *16  1920x1080p60          97  3840x2160p60          4   1280x720p60
+    YCbCr 4:2:0 only:
+      97 3840x2160p60
+    Audio (SADs):
+      LPCM       2 ch   32/44.1/48 kHz  16/20/24 bit
+  Speakers:          FL/FR
+    HDMI vendor block (00-0C-03):
+      Source physical address: 1.0.0.0
+      Max TMDS clock:          300 MHz
+      Deep colour:             36-bit, 30-bit, YCbCr 4:4:4
+    HDMI Forum block (C4-5D-D8, HDMI 2.x):
+      Max TMDS character rate: 600 MHz
+      SCDC:                    yes
+    HDR static metadata:
+      EOTF: SDR (traditional gamma), PQ (SMPTE ST 2084), HLG
+      Luminance: max 800 cd/m2   frame-avg 400   min 0.5039
+  Colorimetry:       BT.2020 YCC, BT.2020 RGB
+    Detailed timings in this block:
+      1920x1080p @ 60 Hz           148.5 MHz
+
+--- Integrity ---
+  Header:            OK
+  Base checksum:     OK
+  Ext 1 checksum:    OK

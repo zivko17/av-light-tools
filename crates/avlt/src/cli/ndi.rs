@@ -1,6 +1,6 @@
 //! `avlt ndi ...`: NDI tools. Port of `NDITools.ps1` (`Invoke-NDILaunch`,
 //! `Test-NDINetwork`, `Get-NDIServices`, `Get-NDIConfig`) and `AVToolbox/NdiTools.cs`.
-//! The interactive `ndi` menu is not ported; the GUI covers it.
+//! The interactive `ndi` menu is not ported; the terminal UI covers it (Video tab).
 
 use std::path::PathBuf;
 

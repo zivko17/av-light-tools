@@ -6,8 +6,8 @@
 
 `avlt.exe` is one portable Windows x64 executable that replaces the PowerShell
 tools and both C# apps below: AV / IT calculators, EDID, network, system,
-media (FFmpeg), NDI and utilities, as a CLI **and** as a GUI. Nothing to
-install, no PowerShell profile, no runtime, no DLLs.
+media (FFmpeg), NDI and utilities, as a CLI and a full-screen terminal UI.
+Nothing to install, no PowerShell profile, no runtime, no DLLs.
 
 ### Download
 
@@ -27,20 +27,23 @@ To verify it:
 ### Use
 
 ```powershell
-avlt --help                       # groups: calc, edid, net, sys, media, ndi, util, gui
+avlt                              # open the terminal UI (also: double-click avlt.exe)
+avlt tui                          # same, explicitly
+avlt --help                       # groups: calc, edid, net, sys, media, ndi, util, tui
 avlt calc subnet 192.168.1.0/24
 avlt edid list
 avlt net scan
 avlt sys top
-avlt gui                          # open the graphical interface
 avlt net info --json              # every command can print JSON instead of text
 ```
 
-- **GUI.** Double-clicking `avlt.exe` opens the GUI, and so does any launcher
-  that starts it without a console (for example Task Scheduler with no
-  arguments). Always pass a subcommand in scheduled tasks and shortcuts, e.g.
-  `avlt.exe net scan --json`. From a terminal, `avlt` with no arguments prints
-  the help; `avlt gui` opens the GUI.
+- **Starting the UI.** Double-clicking `avlt.exe` opens the terminal UI (see
+  below) in a console window, and so does `avlt` with no arguments from a
+  terminal (with stdout redirected it prints the help instead); `avlt tui` does
+  the same explicitly (`avlt gui`, the name of an older interface, is a hidden
+  alias that also opens the terminal UI, so old shortcuts keep working). Always
+  pass a subcommand in scheduled tasks and shortcuts, e.g.
+  `avlt.exe net scan --json`: with no console there is no terminal to draw in.
 - **Output.** Colors only when stdout is a terminal; redirected output is plain
   text. `--json` prints the result as JSON.
 - **Exit codes.**
@@ -66,6 +69,109 @@ avlt net info --json              # every command can print JSON instead of text
 - **Existing files are never overwritten.** Outputs get a `_1`, `_2`... suffix
   on name collisions.
 
+### Terminal UI
+
+`avlt` (no arguments) or `avlt tui` opens a full-screen interface with eight
+tabs, one per area of the CLI. It needs at least 100x30 characters, draws its
+full layout from 140 columns, and is best maximized (the screenshots are
+170x48). Everything that changes the system asks for confirmation first, EDID is
+read-only, protected processes can never be closed from it, and the terminal is
+always restored on exit.
+
+**Home**: monitoring only, with no actions. Network, latency (min / avg / max / loss per target), system, audio, video (displays and NDI), traffic and EDID at a glance. Network, Latency and Traffic are line graphs over the last 5 minutes, with scales that round up in 1-2-5 steps. The panels reflow to fill the screen, and you can hide any of them in Settings.
+
+![Home](docs/tui/home.png)
+
+**Network**: adapters plus eight panes (Info, Traffic, Ping, Ports, Who is on, Connections, Speed test, IP config). Shown: live multi-target ping.
+
+![Network](docs/tui/network.png)
+
+**Scan**: subnet scan with live rows, a ping graph and ports of the selected host.
+
+![Scan](docs/tui/scan.png)
+
+**System**: processes, CPU, memory, disks and USB, with cleanup and reports.
+
+![System](docs/tui/system.png)
+
+**Audio**: playback and recording devices with format and volume, and the audio services (restart with confirmation).
+
+![Audio](docs/tui/audio.png)
+
+**Video**: displays with their modes (display mode changes ask first) and the NDI check, services, Access Manager config and launcher.
+
+![Video](docs/tui/video.png)
+
+**EDID**: every display's EDID decoded, with modes, checks, hex and compare.
+
+![EDID](docs/tui/edid.png)
+
+**Tools**: the 14 calculators with live results, media jobs (FFmpeg), NDI tools and the utilities (backup, search, weather, timer). Shown: the LED wall calculator with every tool enabled.
+
+![Tools](docs/tui/tools.png)
+
+The 14 calculators and NDI are **off by default** (the `avlt calc` and `avlt ndi` commands always work). Turn them on in Settings, Tools section, or in the `[tui.tools]` table of `avlt.toml`. While NDI is off, avlt does not poll NDI at all, and the NDI section of the Home Video panel and the NDI panes on the Video tab are hidden.
+
+**Settings**: press `,` (or `Ctrl+P` and pick Settings) from any screen. Sections: Home panels, Tabs, Tools, Latency targets and Appearance (graph style). `Space` toggles, `Tab` / `Shift+Tab` changes section, `Esc` closes. In Latency targets, `a` adds a host or IP, `Enter` edits the selected one and `d` deletes it. Changes apply at once and are saved to `avlt.toml`; if there is none yet, the first change creates it next to `avlt.exe` (which turns on portable mode, see below). Settings only affect the terminal UI, never the CLI commands. The Home tab and Settings can never be hidden; if you hide a tab, `,` brings it back.
+
+![Settings](docs/tui/settings.png)
+
+Global keys (each screen lists its own in the footer):
+
+| Key | Action |
+|-----|--------|
+| `1`-`8` | Switch tab (or click its name); the digits count the visible tabs, so hiding one renumbers the rest |
+| `Ctrl+P`, `:` | Command palette: jump to a tab, host, display or command |
+| `,` | Settings (not while a text field has focus) |
+| `?` | Help for the current screen |
+| `r` | Refresh live data |
+| `q` | Quit (asks first while jobs are running) |
+| `Ctrl+C` | Quit, even while typing |
+
+Main keys of the screens (the footer always shows the ones that apply):
+
+| Screen | Keys |
+|--------|------|
+| Network | `←` `→` pane, `↑` `↓` adapter, `a` edit ping targets, `d` remove, `Space` pause, `e` edit a form, `Enter` run, `s` scan common ports, `o` sort and `/` filter connections, `R` restart adapter, `F` flush DNS |
+| Scan | `s` scan, `R` range, `/` filter, `o` sort, `p` pause ping, `t` scan ports, `w` open web page, `c`/`C` copy IP / MAC |
+| System | `k` close process, `o` sort, `/` filter, `i` reports, `x` cleanup, `a` audio services, `m` display mode (opens Video) |
+| Audio | `Tab` outputs / inputs / services, `Enter` restart the selected service, `c` copy name |
+| Video | `m` display mode, `Tab` focus, `←` `→` NDI pane, `Enter` run check or launch |
+| EDID | `d` compare, `e` export `.bin`, `o` open `.bin`, `h` hex, `c` copy report |
+| Tools | `↑` `↓` tool, `Enter` edit its form, `Tab` next field, `Esc` back to the list, `c` copy result, `PgUp`/`PgDn` scroll |
+
+In a form field, letters are text: `q` types a `q`. `Esc` leaves the field, and
+`Ctrl+C` always quits.
+
+The Settings screen writes these optional tables of `avlt.toml` (you can also edit them by hand; every key is optional and missing keys use the defaults). Keys of the `[tui]` table:
+
+| Key | Meaning |
+|-----|---------|
+| `watch` | Extra latency targets shown on Home after the gateway, e.g. `["192.168.1.20", "1.1.1.1"]` (default: gateway + `1.1.1.1`) |
+| `graphs` | Graph style: `"braille"` or `"block"`. Default: braille in Windows Terminal, block elsewhere |
+
+`watch = []` pings the gateway only. Other tables, all with boolean switches:
+
+| Table | Keys (default) |
+|-------|----------------|
+| `[tui.home]` | `network`, `latency`, `system`, `audio`, `video`, `traffic`, `edid` (all `true`) |
+| `[tui.tabs]` | `network`, `scan`, `system`, `audio`, `video`, `edid`, `tools` (all `true`) |
+| `[tui.tools]` | the 14 calculators `subnet`, `screen`, `ledwall`, `bitrate`, `avoip`, `projector`, `pixelpitch`, `brightness`, `viewangle`, `camera`, `audiobw`, `speaker`, `cable`, `dsp` (`false`); `ndi` (`false`); `media`, `backup`, `search`, `weather`, `timer` (`true`) |
+
+```toml
+[tui.tools]
+ledwall = true
+subnet = true
+ndi = true
+```
+
+On the classic Windows 10 console (conhost) braille glyphs are often missing, so
+the graphs use block characters there; set `graphs` to force one style.
+
+> **Older `avlt.exe` versions reject an `avlt.toml` that has a `[tui]` table (or any `[tui.*]` table)**
+> (unknown field). If you share one `avlt.toml` between several copies of
+> avlt, update them all, or keep `[tui]` out of the old ones.
+
 ### Portable mode and output folder
 
 If `avlt.toml` or an `_OUTPUT` folder sits next to `avlt.exe`, avlt runs in
@@ -80,7 +186,8 @@ registry and no profile is touched.
 
 Everything is optional. Copy [`avlt.example.toml`](avlt.example.toml) next to the
 exe as `avlt.toml` to set the default network adapter (`iface`), the weather
-city, the output folder and named static-IP profiles for `avlt net setip`.
+city, the output folder, named static-IP profiles for `avlt net setip` and the
+terminal UI's `[tui]` settings.
 
 ### External tools (optional)
 
@@ -162,12 +269,12 @@ command and exits with code 3.
 **Not ported:**
 
 - The interactive menus (`tools`, `nettools`, `calc`, `edid`, `ndi`, `audiotools`)
-  are replaced by the GUI (`avlt gui`).
+  are replaced by the terminal UI (`avlt`).
 - `av`, `convert` (video) and `dl` (yt-dlp) belonged to the separate AVTools
   module, which was never part of this repository. `avlt media` covers audio only.
 - `REATools.ps1`, `CueDeck.ps1`, the Ventoy scripts, `Setup-NewPC.ps1`,
   `install.ps1`, `Portable/` and the Resolume `.ahk` / `.bat` helpers stay as scripts.
-- The C# apps `AVToolbox/` and `NetMaint/` are superseded by `avlt gui`.
+- The C# apps `AVToolbox/` and `NetMaint/` are superseded by the terminal UI (`avlt`).
 
 ### Build from source
 
@@ -343,10 +450,11 @@ that specific observation.
 ### Resolume / hotkeys
 `.ahk` and `.bat` helpers for Resolume Arena and common shortcuts.
 
-## GUI companions (C#, .NET 8)
+## Legacy GUI apps (C#, .NET 8)
 
-Two small WinForms apps that cover the same ground with a mouse, for when a
-console isn't practical. Source only — build them with `dotnet build`:
+Two older WinForms apps, kept as source only: the terminal UI of `avlt` now
+covers the same ground (mouse included) and supersedes them. They are not
+built or shipped; `dotnet build` still builds them:
 
 | Project | What it is |
 |---------|------------|

@@ -26,6 +26,20 @@ pub async fn sweep(
     concurrency: usize,
     mut progress: impl FnMut(usize, usize),
 ) -> Vec<(Ipv4Addr, Duration)> {
+    sweep_each(targets, timeout, concurrency, |done, total, _| {
+        progress(done, total)
+    })
+    .await
+}
+
+/// Like [`sweep`], but `on_reply(done, total, hit)` also receives the answering host
+/// (`None` on timeout) the moment each ping finishes.
+pub async fn sweep_each(
+    targets: &[Ipv4Addr],
+    timeout: Duration,
+    concurrency: usize,
+    mut on_reply: impl FnMut(usize, usize, Option<(Ipv4Addr, Duration)>),
+) -> Vec<(Ipv4Addr, Duration)> {
     let limit = Arc::new(Semaphore::new(concurrency.max(1)));
     let mut set = JoinSet::new();
     for &addr in targets {
@@ -40,8 +54,9 @@ pub async fn sweep(
     let mut alive = Vec::new();
     while let Some(res) = set.join_next().await {
         done += 1;
-        progress(done, total);
-        if let Ok(Some(hit)) = res {
+        let hit = res.ok().flatten();
+        on_reply(done, total, hit);
+        if let Some(hit) = hit {
             alive.push(hit);
         }
     }
@@ -118,6 +133,21 @@ mod tests {
         assert!(alive.is_empty(), "{alive:?}");
         assert_eq!(calls.len(), 5);
         assert_eq!(calls.last(), Some(&(5, 5)));
+    }
+
+    #[tokio::test]
+    async fn sweep_each_reports_every_target() {
+        let targets: Vec<Ipv4Addr> = (1..=5).map(|i| Ipv4Addr::new(192, 0, 2, i)).collect();
+        let mut calls = Vec::new();
+        let alive = sweep_each(&targets, Duration::from_millis(200), 2, |d, t, hit| {
+            calls.push((d, t, hit))
+        })
+        .await;
+        assert!(alive.is_empty(), "{alive:?}");
+        assert_eq!(calls.len(), 5);
+        let done: Vec<usize> = calls.iter().map(|c| c.0).collect();
+        assert_eq!(done, [1, 2, 3, 4, 5]);
+        assert!(calls.iter().all(|c| c.1 == 5 && c.2.is_none()));
     }
 
     #[cfg(windows)]
