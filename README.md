@@ -205,11 +205,16 @@ command and exits with code 3.
 [`profile/avlt-profile.ps1`](profile/avlt-profile.ps1) puts `avlt.exe` on PATH,
 brings back the old command names (`scan`, `netinfo`, `calc-subnet`, `edid-list`,
 `mp3`, `setip`...) as wrappers around `avlt`, and adds Tab completion for groups,
-subcommands and presets. Add one line to your profile:
+subcommands and presets. Download it next to your profile and load it from there:
 
 ```powershell
-Add-Content $PROFILE '. "$HOME\av-light-tools\profile\avlt-profile.ps1"'
+$dest = Join-Path (Split-Path $PROFILE) 'avlt-profile.ps1'
+Invoke-WebRequest 'https://raw.githubusercontent.com/zivko17/av-light-tools/main/profile/avlt-profile.ps1' -OutFile $dest
+Unblock-File $dest
+Add-Content $PROFILE '. "$PSScriptRoot\avlt-profile.ps1"'
 ```
+
+`tools` (or `avtui`) opens the terminal UI.
 
 It looks for the exe in `$env:AVLT_EXE`, PATH, `~\bin`, `~\Tools\avlt`,
 `%LOCALAPPDATA%\Programs\avlt` and `~\Downloads`. `avlt-help` lists the shortcuts.

@@ -129,9 +129,9 @@ $global:AvltShortcuts = [ordered]@{
     'ndi-check'        = 'ndi check'
     'ndi-services'     = 'ndi services'
     'ndi-config'       = 'ndi config'
-    # gui (replaces the old interactive menus)
-    'tools'            = 'gui'
-    'avgui'            = 'gui'
+    # terminal UI (replaces the old interactive menus and the GUI)
+    'tools'            = 'tui'
+    'avtui'            = 'tui'
 }
 
 if (-not $AvltNoShortcuts) {
@@ -158,7 +158,7 @@ function global:avlt-help {
 
 # --- 3. Tab completion ---------------------------------------------------------
 $global:AvltTree = @{
-    ''     = @('calc', 'edid', 'net', 'sys', 'media', 'ndi', 'util', 'gui', 'help')
+    ''     = @('calc', 'edid', 'net', 'sys', 'media', 'ndi', 'util', 'tui', 'help')
     'calc' = @('subnet', 'screen', 'ledwall', 'bitrate', 'avoip', 'projector', 'pixelpitch',
                'brightness', 'viewangle', 'camera', 'audiobw', 'speaker', 'cable', 'dsp', 'help')
     'edid' = @('list', 'info', 'check', 'diff', 'dump', 'help')
